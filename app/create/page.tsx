@@ -16,7 +16,7 @@ export default function Create() {
       <label className="mut">Question</label><input value={d.q} onChange={(e) => set("q", e.target.value)} />
       <label className="mut">Resolution source</label><input value={d.src} onChange={(e) => set("src", e.target.value)} />
       <div className="grid"><div><label className="mut">Category</label><select value={d.tag} onChange={(e) => set("tag", e.target.value)}>{["crypto", "sports", "politics", "tech", "other"].map((t) => <option key={t}>{t}</option>)}</select></div>
-        <div><label className="mut">Closes in (days)</label><input type="number" value={d.days} onChange={(e) => set("days", e.target.value)} /></div></div>
+        <div><label className="mut">Closes in (days; 0.01 is about 15 min)</label><input type="number" value={d.days} onChange={(e) => set("days", e.target.value)} /></div></div>
       <button onClick={make} disabled={busy}>Launch market 🚀</button></div>}
   </>);
 }

@@ -12,11 +12,11 @@ export default async function Page({ params }: { params: { id: string } }) { awa
   const m = getMarket(params.id); if (!m) return notFound();
   const uid = sessionUser(cookies().get("sid")?.value) || "", p = price(m);
   return (<>
-    <div className="row"><span className="tag">{m.tag}</span><span className="mut">Closes {new Date(m.closes).toLocaleDateString()}</span>{m.disputes > 0 && <span className="tag">{m.disputes} dispute(s)</span>}</div>
+    <div className="row"><span className="tag">{m.tag}</span>{m.chainId && <span className="tag">⛓ on-chain · devnet</span>}<span className="mut">Closes {new Date(m.closes).toLocaleDateString()}</span>{m.disputes > 0 && <span className="tag">{m.disputes} dispute(s)</span>}</div>
     <h1>{m.q}</h1>
     <div className="big" style={{ color: "var(--yes)" }}>{(p * 100).toFixed(0)}% YES</div>
     <div className="card"><Chart hist={m.hist} /><div className="mut">${vol(m).toFixed(0)} volume · {m.bets.length} trades</div></div>
-    <Trade m={{ id: m.id, q: m.q, y: m.y, n: m.n, status: m.status, prop: m.prop, until: m.until, res: m.res }} isCreator={m.creator === uid} canDispute={m.bets.some((b) => b.u === uid)} />
+    <Trade m={{ id: m.id, q: m.q, y: m.y, n: m.n, status: m.status, prop: m.prop, until: m.until, res: m.res, chainPending: m.chainPending }} isCreator={m.creator === uid} canDispute={m.bets.some((b) => b.u === uid)} />
     <div className="card"><b>How this resolves</b><p className="mut">{m.src}. Outcomes are proposed publicly, then open to a dispute window before payouts.</p></div>
     <div className="card"><b>Activity</b>{m.bets.slice(-8).reverse().map((b, i) => <div key={i} className="mut">{b.who} bought ${b.amt} {b.side.toUpperCase()}</div>)}{m.bets.length === 0 && <div className="mut">No trades yet. Be first.</div>}</div>
   </>);

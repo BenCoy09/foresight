@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 export default function Trade({ m, isCreator, canDispute }: { m: any; isCreator: boolean; canDispute: boolean }) {
   const r = useRouter(); const [amt, setAmt] = useState(10); const [msg, setMsg] = useState(""); const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => { setNow(Date.now()); r.refresh(); }, 4000); return () => clearInterval(t); }, []);
+  useEffect(() => { const t = setInterval(() => { setNow(Date.now()); if (m.chainPending) fetch("/api/sweep", { method: "POST", body: "{}" }); r.refresh(); }, 4000); return () => clearInterval(t); }, [m.chainPending]);
   const call = async (a: string, body: any) => {
     const x = await fetch("/api/" + a, { method: "POST", body: JSON.stringify({ id: m.id, ...body }) }).then((r) => r.json());
     setMsg(x.ok ? "✓ Done" : x.error); if (!x.ok && /Sign in/.test(x.error)) r.push("/signup"); r.refresh(); window.dispatchEvent(new Event("bal"));

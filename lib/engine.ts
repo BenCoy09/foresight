@@ -6,7 +6,7 @@ import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
 export type Bet = { u: string; who: string; side: Side; amt: number; shares: number; t: number };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean };
 type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; verified?: boolean; vtoken?: string; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
@@ -24,7 +24,7 @@ export const vol = (m: Market) => m.bets.reduce((s, b) => s + b.amt, 0);
 
 function settle(m: Market) {
   if (m.status === "proposed" && m.until && Date.now() > m.until) {
-    m.status = "final"; m.res = m.prop;
+    m.status = "final"; m.res = m.prop; if (LIVE && m.chainId) m.chainPending = true;
     for (const b of m.bets) if (b.side === m.res) db.users[b.u].bal += b.shares;
     save();
   }
@@ -72,8 +72,8 @@ export const stats = () => ({ users: Object.keys(db.users).length, markets: db.n
 export async function createMarket(uid: string, b: { q: string; src: string; tag: string; days: number }) {
   if (!b.q || b.q.length < 8) throw new Error("Question too short");
   const id = String(++db.n);
-  const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(1, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
-  if (LIVE) m.chainId = await chain.createMarket(m.q);
+  const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
+  if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes);
   db.markets[id] = m; save(); return m;
 }
 
@@ -83,7 +83,7 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   if (m.status !== "open") throw new Error("Trading closed");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
   let shares: number;
-  if (LIVE) shares = await chain.buy(u.secret, m.chainId!, side, amt);
+  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; m.y = 200 * (1 - r.pYes); m.n = 200 * r.pYes; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
@@ -137,7 +137,7 @@ export function withdraw(uid: string, to: string, amt: number) {
 }
 
 export async function hydrate() {
-  if (!sql) return;
+  if (!sql) { Object.values(db.markets).forEach(settle); return; }
   await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
   const rows = await sql`SELECT v FROM kv WHERE k = 'db'`;
   for (const k of Object.keys(db)) delete (db as any)[k];
@@ -151,3 +151,14 @@ export async function flush() {
   if (sql && dirty) { dirty = false; await sql`INSERT INTO kv (k, v) VALUES ('db', ${JSON.stringify(db)}::jsonb) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v`; }
 }
 if (!sql) seedIfEmpty();
+
+export async function chainSweep() {
+  for (const m of Object.values(db.markets)) {
+    if (m.chainPending && m.chainId && m.res) {
+      try {
+        await chain.resolve(m.chainId, m.res); m.chainPending = false; save();
+        for (const uid of new Set(m.bets.filter((b) => b.side === m.res).map((b) => b.u))) { try { await chain.claim(db.users[uid].secret, m.chainId); } catch (e: any) { console.log("claim failed:", e.message); } }
+      } catch (e: any) { console.log("on-chain resolve pending:", e.message); }
+    }
+  }
+}

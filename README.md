@@ -28,7 +28,7 @@ Prediction markets have a distribution and onboarding problem. Creating a market
 | Web app, auth, profiles, wallet UI, dispute-window resolution | Done |
 | Persistence (Neon Postgres, with local JSON fallback) | Done |
 | Market pricing | Off-chain constant-product stand-in (demo mode) |
-| On-chain trading via the pm-AMM program on devnet | In progress (IDL integrated next) |
+| On-chain trading on the official PREDICT pm-AMM (devnet) via `@pm-amm/sdk` | Integrated (`MODE=live`): create, swap with exact quotes, resolve, claim |
 | Oracle auto-resolution (Pyth) | Planned |
 
 ## Architecture
@@ -68,6 +68,7 @@ With no `DATABASE_URL`, data is stored in a local `data.json`. With no SMTP cred
 | `DISPUTE_SEC` | Optional | Dispute window length in seconds (default 120) |
 | `RPC_URL` | Optional | Solana devnet RPC (for example a Helius URL) |
 | `MODE` | Optional | `demo` (default) or `live` for on-chain trading |
+| `BUILDER_KEY` | Live mode | Server wallet that creates and resolves markets. Created by `node scripts/setup-builder.mjs` |
 
 ## Deploy (Vercel + Neon)
 
@@ -100,11 +101,11 @@ Every market states its resolution source before trading. The creator proposes a
 
 ## Hackathon notes
 
-Everything in this repository was built during the hackathon. Solana makes small bets viable, since fees are fractions of a cent, so a $1 market in a group chat makes economic sense.
+Open source used: the PREDICT pm-AMM program, `@pm-amm/sdk`, and the official quote helper. Everything else in this repository (app, accounts, wallets, drafting, dispute-window resolution, persistence) was built during the hackathon. Solana makes small bets viable, since fees are fractions of a cent, so a $1 market in a group chat makes economic sense.
 
 ## Credits
 
-- pm-AMM Solana program by [Mattdgn](https://github.com/Mattdgn/pm-amm) (MIT)
+- PREDICT pm-AMM program and `@pm-amm/sdk` by [sparkfun-labs/pm-amm](https://github.com/sparkfun-labs/pm-amm) (MIT). `lib/pm-amm-helpers.ts` is their official quote helper, copied unchanged.
 - Based on the Paradigm paper [pm-AMM: A Prediction Market AMM](https://www.paradigm.xyz/2024/11/pm-amm) by Ciamac Moallemi and Dan Robinson
 
 ## License
