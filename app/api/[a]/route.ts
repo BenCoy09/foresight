@@ -1,0 +1,40 @@
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { Connection, PublicKey } from "@solana/web3.js";
+import * as E from "@/lib/engine";
+import { draft } from "@/lib/draft";
+import { mailReset, mailVerify } from "@/lib/mail";
+const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.token).catch((e) => console.log("mail error:", e.message)); };
+export const dynamic = "force-dynamic";
+const safe = (uid?: string) => { const u = E.getUser(uid); return u ? { id: uid, name: u.name, bal: u.bal, pub: u.pub, bio: u.bio, verified: !!u.verified, wd: u.wd || [] } : null; };
+export async function POST(req: Request, { params }: { params: { a: string } }) {
+  await E.hydrate();
+  const tok = cookies().get("sid")?.value; let uid = E.sessionUser(tok), newTok: string | undefined, clear = false;
+  const b = await req.json().catch(() => ({})), need = () => { if (!uid) throw new Error("Sign in to continue"); return uid; };
+  try {
+    let out: any = {};
+    switch (params.a) {
+      case "me": break;
+      case "signup": case "login": { const r = params.a === "signup" ? E.signup(b.email, b.name, b.pw) : E.login(b.email, b.pw); uid = r.uid; newTok = r.token; if (params.a === "signup") await verifyMail(uid); break; }
+      case "logout": E.logout(tok); uid = undefined; clear = true; break;
+      case "draft": out = await draft(b.text); break;
+      case "create": out = { id: (await E.createMarket(need(), b)).id }; break;
+      case "trade": out = { shares: await E.trade(need(), b.id, b.side, +b.amt) }; break;
+      case "propose": E.propose(need(), b.id, b.side); break;
+      case "dispute": E.dispute(need(), b.id); break;
+      case "faucet": E.faucet(need()); break;
+      case "profile": E.setProfile(need(), b.name, b.bio); break;
+      case "airdrop": { const u = E.getUser(need())!; try { await new Connection(process.env.RPC_URL || "https://api.devnet.solana.com").requestAirdrop(new PublicKey(u.pub), 1e9); } catch { throw new Error("Devnet faucet is busy, try again in a minute"); } break; }
+      case "resend": await verifyMail(need()); break;
+      case "forgot": { const r = E.startReset(b.email || ""); if (r) await mailReset(r.email, r.token).catch((e) => console.log("mail error:", e.message)); break; }
+      case "reset": E.resetPassword(b.token, b.pw); break;
+      case "withdraw": E.withdraw(need(), b.to, +b.amt); break;
+      default: throw new Error("Bad action");
+    }
+    await E.flush();
+    const r = NextResponse.json({ ok: true, user: safe(uid), ...out });
+    if (newTok) r.cookies.set("sid", newTok, { httpOnly: true, sameSite: "lax", maxAge: 2592000, path: "/" });
+    if (clear) r.cookies.delete("sid");
+    return r;
+  } catch (e: any) { await E.flush().catch(() => {}); return NextResponse.json({ ok: false, error: e.message }, { status: 400 }); }
+}

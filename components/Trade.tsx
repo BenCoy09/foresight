@@ -1,0 +1,31 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+export default function Trade({ m, isCreator, canDispute }: { m: any; isCreator: boolean; canDispute: boolean }) {
+  const r = useRouter(); const [amt, setAmt] = useState(10); const [msg, setMsg] = useState(""); const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => { setNow(Date.now()); r.refresh(); }, 4000); return () => clearInterval(t); }, []);
+  const call = async (a: string, body: any) => {
+    const x = await fetch("/api/" + a, { method: "POST", body: JSON.stringify({ id: m.id, ...body }) }).then((r) => r.json());
+    setMsg(x.ok ? "✓ Done" : x.error); if (!x.ok && /Sign in/.test(x.error)) r.push("/signup"); r.refresh(); window.dispatchEvent(new Event("bal"));
+  };
+  const k = m.y * m.n, q = (s: string) => (s === "yes" ? m.y + amt - k / (m.n + amt) : m.n + amt - k / (m.y + amt));
+  const url = typeof window !== "undefined" ? window.location.href : "";
+  const share = (<div className="row" style={{ marginTop: 12 }}>
+    <a className="btn ghost" target="_blank" href={`https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(m.q)}`}>Telegram</a>
+    <a className="btn ghost" target="_blank" href={`https://twitter.com/intent/tweet?url=${encodeURIComponent(url)}&text=${encodeURIComponent(m.q)}`}>X</a>
+    <button className="ghost" onClick={() => { navigator.clipboard.writeText(url); setMsg("Link copied"); }}>Copy link</button></div>);
+  if (m.status === "final") return <div className="card"><div className="big">Resolved: {m.res.toUpperCase()}</div>{share}</div>;
+  if (m.status === "proposed") {
+    const left = Math.max(0, Math.round((m.until - now) / 1000));
+    return (<div className="card"><div className="big">Proposed: {m.prop.toUpperCase()}</div><p className="mut">Dispute window closes in {left}s. Traders can dispute if the outcome is wrong.</p>
+      {canDispute && <button className="no" onClick={() => call("dispute", {})}>Dispute</button>} <span className="mut">{msg}</span>{share}</div>);
+  }
+  return (<div className="card">
+    <div className="row">{[5, 10, 25].map((a) => <button key={a} className={a === amt ? "" : "ghost"} onClick={() => setAmt(a)}>${a}</button>)}</div>
+    <div className="grid" style={{ marginTop: 10 }}>
+      <button className="yes" onClick={() => call("trade", { side: "yes", amt })}>Buy YES<br /><small>→ ${q("yes").toFixed(1)} if right</small></button>
+      <button className="no" onClick={() => call("trade", { side: "no", amt })}>Buy NO<br /><small>→ ${q("no").toFixed(1)} if right</small></button></div>
+    <p className="mut">{msg}</p>{share}
+    {isCreator && <div style={{ marginTop: 12 }}><p className="mut">You created this. Propose the outcome:</p><div className="grid"><button className="ghost" onClick={() => call("propose", { side: "yes" })}>Resolve YES</button><button className="ghost" onClick={() => call("propose", { side: "no" })}>Resolve NO</button></div></div>}
+  </div>);
+}
