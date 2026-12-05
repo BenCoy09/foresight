@@ -13,6 +13,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
   const tok = cookies().get("sid")?.value; let uid = E.sessionUser(tok), newTok: string | undefined, clear = false;
   const b = await req.json().catch(() => ({})), need = () => { if (!uid) throw new Error("Sign in to continue"); return uid; };
   try {
+    E.begin();
     let out: any = {};
     switch (params.a) {
       case "me": break;
@@ -39,5 +40,10 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
     if (newTok) r.cookies.set("sid", newTok, { httpOnly: true, sameSite: "lax", maxAge: 2592000, path: "/" });
     if (clear) r.cookies.delete("sid");
     return r;
-  } catch (e: any) { await E.flush().catch(() => {}); return NextResponse.json({ ok: false, error: e.message }, { status: 400 }); }
+  } catch (e: any) { await E.flush().catch(() => {}); return NextResponse.json({ ok: false, error: e.message }, { status: 400 }); } finally { E.end(); }
+}
+
+export async function GET() {
+  await E.hydrate();
+  return NextResponse.json({ ...E.stats(), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo" });
 }

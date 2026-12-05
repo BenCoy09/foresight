@@ -26,3 +26,5 @@ h1{font-size:28px;letter-spacing:-.02em;margin:8px 0}h2{letter-spacing:-.02em;ma
 .ring{stroke-dasharray:100;animation:draw 1.8s cubic-bezier(.2,.8,.2,1) forwards}.dot{animation:pulse 2.4s infinite}
 @keyframes draw{from{stroke-dashoffset:100}to{stroke-dashoffset:28}}@keyframes pulse{50%{opacity:.35}}@keyframes scroll{to{transform:translateX(-50%)}}
 footer{border-top:1px solid var(--bd);padding:28px 20px;text-align:center}@media(max-width:640px){.links{display:none}.hero{padding-top:40px}}
+.tabs{display:none}
+@media(max-width:640px){.tabs{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:20;background:#0b0c0fee;backdrop-filter:blur(14px);border-top:1px solid var(--bd);padding:8px 0 calc(8px + env(safe-area-inset-bottom))}.tabs a{flex:1;text-align:center;font-size:11px;font-weight:600;color:var(--mut)}.tabs a span{display:block;font-size:18px;margin-bottom:2px}.tabs a.on{color:var(--acc)}main{padding-bottom:110px}}

@@ -6,7 +6,7 @@ import Avatar from "@/components/Avatar";
 import { getUser, sessionUser, userStats } from "@/lib/engine";
 export const dynamic = "force-dynamic";
 export default async function P({ params }: { params: { id: string } }) { await hydrate();
-  const u = getUser(params.id); if (!u) return notFound();
+  const u = getUser(params.id); if (!u) return (<div className="auth" style={{ textAlign: "center" }}><h1>Profile not found</h1><p className="mut" style={{ marginBottom: 24 }}>We couldn't load this profile. If it is your account, try signing out and back in.</p><Link className="btn" href="/settings">Go to settings</Link></div>);
   const s = userStats(params.id), own = sessionUser(cookies().get("sid")?.value) === params.id;
   const St = ({ k, v }: any) => <div className="card" style={{ margin: 0 }}><div className="mut">{k}</div><div style={{ fontSize: 24, fontWeight: 800 }}>{v}</div></div>;
   return (<>

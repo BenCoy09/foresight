@@ -6,7 +6,7 @@ export default function Trade({ m, isCreator, canDispute }: { m: any; isCreator:
   useEffect(() => { const t = setInterval(() => { setNow(Date.now()); if (m.chainPending) fetch("/api/sweep", { method: "POST", body: "{}" }); r.refresh(); }, 4000); return () => clearInterval(t); }, [m.chainPending]);
   const call = async (a: string, body: any) => {
     const x = await fetch("/api/" + a, { method: "POST", body: JSON.stringify({ id: m.id, ...body }) }).then((r) => r.json());
-    const link = x.sig ? `https://solscan.io/tx/${x.sig}?cluster=devnet` : x.wallet ? `https://solscan.io/account/${x.wallet}?cluster=devnet` : ""; setMsg(x.ok ? (a === "trade" ? <span>✓ Bought {x.shares?.toFixed(1)} shares{link && <> · <a href={link} target="_blank" style={{ color: "var(--acc)" }}>view on Solscan ↗</a></>}</span> : "✓ Done") : x.error); if (!x.ok && /Sign in/.test(x.error)) r.push("/signup"); r.refresh(); window.dispatchEvent(new Event("bal"));
+    const link = x.sig ? `https://solscan.io/tx/${x.sig}?cluster=devnet` : x.wallet ? `https://solscan.io/account/${x.wallet}?cluster=devnet` : ""; setMsg(x.ok ? (a === "trade" ? <span>✓ Bought {x.shares?.toFixed(1)} shares{link && <> · <a href={link} target="_blank" style={{ color: "var(--acc)" }}>view on Solscan ↗</a></>}</span> : "✓ Done") : x.error); if (!x.ok && /Sign in/.test(x.error)) r.push("/signup"); [0, 800, 2000].forEach((ms) => setTimeout(() => r.refresh(), ms)); window.dispatchEvent(new Event("bal"));
   };
   const k = m.y * m.n, q = (s: string) => (s === "yes" ? m.y + amt - k / (m.n + amt) : m.n + amt - k / (m.y + amt));
   const url = typeof window !== "undefined" ? window.location.href : "";

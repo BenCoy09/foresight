@@ -15,6 +15,9 @@ const db: DB = g.__db ?? (g.__db = fs.existsSync(F) ? JSON.parse(fs.readFileSync
 const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
 let dirty = false;
 let loadedAt = 0;
+let active = 0; // requests currently mutating data: never reload under them
+export const begin = () => { active++; };
+export const end = () => { active = Math.max(0, active - 1); };
 const save = () => { if (sql) dirty = true; else fs.writeFileSync(F, JSON.stringify(db)); };
 db.sessions ||= {};
 for (const k of Object.keys(db.users)) if (!(db.users[k] as any).email) delete db.users[k]; // drop pre-auth demo users
@@ -31,8 +34,8 @@ function settle(m: Market) {
   }
   return m;
 }
-export const getMarket = (id: string) => (db.markets[id] ? settle(db.markets[id]) : undefined);
-export const listMarkets = () => Object.values(db.markets).map(settle).sort((a, b) => vol(b) - vol(a) || b.hist[0].t - a.hist[0].t);
+export const getMarket = (id: string) => db.markets[id];
+export const listMarkets = () => Object.values(db.markets).sort((a, b) => vol(b) - vol(a) || b.hist[0].t - a.hist[0].t);
 export const getUser = (uid?: string) => (uid ? db.users[uid] : undefined);
 export const sessionUser = (tok?: string) => (tok ? db.sessions[tok] : undefined);
 const hash = (pw: string, salt: string) => scryptSync(pw, salt, 32).toString("hex");
@@ -83,14 +86,18 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   if (!m) throw new Error("Market not found");
   if (m.status !== "open") throw new Error("Trading closed");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
-  let shares: number, sig = "", wallet = "";
-  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; m.y = 200 * (1 - r.pYes); m.n = 200 * r.pYes; }
+  let shares: number, sig = "", wallet = "", pYes = -1;
+  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
     else { shares = m.n + amt - k / (m.y + amt); m.n = k / (m.y + amt); m.y += amt; }
   }
-  u.bal -= amt; m.bets.push({ u: uid, who: u.name, side, amt, shares, t: Date.now(), sig, wallet }); m.hist.push({ t: Date.now(), p: price(m) });
+  // Re-resolve after any await: the in-memory data may have been reloaded while the chain call ran.
+  const u2 = db.users[uid], m2 = db.markets[id];
+  if (!u2 || !m2) throw new Error("Please try again");
+  if (pYes >= 0) { m2.y = 200 * (1 - pYes); m2.n = 200 * pYes; }
+  u2.bal -= amt; m2.bets.push({ u: uid, who: u2.name, side, amt, shares, t: Date.now(), sig, wallet }); m2.hist.push({ t: Date.now(), p: price(m2) });
   save(); return { shares, sig, wallet };
 }
 
@@ -152,7 +159,7 @@ const entities = () => {
 export async function hydrate() {
   if (!sql) { Object.values(db.markets).forEach(settle); return; }
   let legacy: any = null;
-  if (!dirty && Date.now() - loadedAt > 1500) {
+  if (!dirty && active === 0 && Date.now() - loadedAt > 300) {
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
     const rows: any[] = await sql`SELECT k, v FROM kv`;
     for (const k of Object.keys(db)) delete (db as any)[k];
@@ -191,7 +198,7 @@ export async function chainSweep() {
   for (const m of Object.values(db.markets)) {
     if (m.chainPending && m.chainId && m.res) {
       try {
-        await chain.resolve(m.chainId, m.res); m.chainPending = false; save();
+        await chain.resolve(m.chainId, m.res); const cur = db.markets[m.id]; if (cur) cur.chainPending = false; save();
         for (const uid of new Set(m.bets.filter((b) => b.side === m.res).map((b) => b.u))) { try { await chain.claim(db.users[uid].secret, m.chainId); } catch (e: any) { console.log("claim failed:", e.message); } }
       } catch (e: any) { console.log("on-chain resolve pending:", e.message); }
     }

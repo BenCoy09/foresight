@@ -1,8 +1,11 @@
-import { hydrate } from "@/lib/engine";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { hydrate, sessionUser } from "@/lib/engine";
 import Link from "next/link";
 import { listMarkets, price, vol, stats } from "@/lib/engine";
 export const dynamic = "force-dynamic";
 export default async function Landing() { await hydrate();
+  if (sessionUser(cookies().get("sid")?.value)) redirect("/markets"); // signed-in users go straight to the app
   const ms = listMarkets(), top = ms.slice(0, 4), s = stats();
   const recent = ms.flatMap((m) => m.bets.map((b) => ({ ...b, q: m.q, id: m.id }))).sort((a, b) => b.t - a.t).slice(0, 5);
   const tick = ms.map((m) => `${m.q}  ·  YES ${(price(m) * 100).toFixed(0)}%`);
