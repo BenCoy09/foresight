@@ -7,13 +7,14 @@ import { LIVE, chain } from "./onchain";
 export type Side = "yes" | "no";
 export type Bet = { u: string; who: string; side: Side; amt: number; shares: number; t: number };
 export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean };
-type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; verified?: boolean; vtoken?: string; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
+type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
 const F = "data.json", g = globalThis as any;
 const db: DB = g.__db ?? (g.__db = fs.existsSync(F) ? JSON.parse(fs.readFileSync(F, "utf8")) : { sessions: {}, users: {}, markets: {}, n: 0 });
 const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
 let dirty = false;
+let loadedAt = 0;
 const save = () => { if (sql) dirty = true; else fs.writeFileSync(F, JSON.stringify(db)); };
 db.sessions ||= {};
 for (const k of Object.keys(db.users)) if (!(db.users[k] as any).email) delete db.users[k]; // drop pre-auth demo users
@@ -110,7 +111,9 @@ const SEED: any[] = [["Will Bitcoin close above $150,000 before Jan 1, 2027?", "
 function seedIfEmpty() { if (db.n === 0) { SEED.forEach(([q, tag, src, p], i) => { const id = String(++db.n); db.markets[id] = { id, q, src, tag, closes: Date.now() + (20 + i * 9) * 864e5, creator: "house", y: 200 - 200 * p, n: 200 * p, bets: [], hist: [{ t: Date.now() - 864e5, p: 0.5 }, { t: Date.now(), p }], status: "open", disputes: 0 }; }); save(); } }
 
 const mkTok = () => randomBytes(20).toString("hex");
-export function startVerify(uid: string) { const u = db.users[uid]; if (!u || u.verified) return null; u.vtoken = mkTok(); save(); return { email: u.email, token: u.vtoken }; }
+export function startVerify(uid: string) { const u = db.users[uid]; if (!u || u.verified) return null; u.vtoken ||= mkTok();
+  if (!u.vcode || (u.vexp || 0) < Date.now()) { u.vcode = String(100000 + (randomBytes(4).readUInt32BE() % 900000)); u.vexp = Date.now() + 15 * 60e3; }
+  save(); return { email: u.email, token: u.vtoken, code: u.vcode }; }
 export function verifyEmail(tok: string) {
   const u = tok ? Object.values(db.users).find((x) => x.vtoken === tok) : undefined;
   if (!u) throw new Error("This link is invalid or has expired"); u.verified = true; save();
@@ -138,11 +141,15 @@ export function withdraw(uid: string, to: string, amt: number) {
 
 export async function hydrate() {
   if (!sql) { Object.values(db.markets).forEach(settle); return; }
-  await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
-  const rows = await sql`SELECT v FROM kv WHERE k = 'db'`;
-  for (const k of Object.keys(db)) delete (db as any)[k];
-  Object.assign(db, rows[0]?.v ?? { sessions: {}, users: {}, markets: {}, n: 0 });
-  db.sessions ||= {};
+  // Skip reloading while this instance has unsaved changes (or just loaded), so concurrent requests can't wipe each other.
+  if (!dirty && Date.now() - loadedAt > 1500) {
+    await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
+    const rows = await sql`SELECT v FROM kv WHERE k = 'db'`;
+    for (const k of Object.keys(db)) delete (db as any)[k];
+    Object.assign(db, rows[0]?.v ?? { sessions: {}, users: {}, markets: {}, n: 0 });
+    db.sessions ||= {};
+    loadedAt = Date.now();
+  }
   seedIfEmpty();
   Object.values(db.markets).forEach(settle);
   await flush();
@@ -161,4 +168,10 @@ export async function chainSweep() {
       } catch (e: any) { console.log("on-chain resolve pending:", e.message); }
     }
   }
+}
+
+export function verifyCode(uid: string, code: string) {
+  const u = db.users[uid];
+  if (!u || !u.vcode || (u.vexp || 0) < Date.now() || u.vcode !== code.trim()) throw new Error("That code is wrong or expired");
+  u.verified = true; save();
 }

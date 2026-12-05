@@ -1,10 +1,10 @@
 import nodemailer from "nodemailer";
 const base = () => process.env.APP_URL || "http://localhost:3000";
-async function send(to: string, subject: string, intro: string, path: string, cta: string) {
-  const link = base() + path, { SMTP_USER, SMTP_PASS } = process.env;
-  if (!SMTP_USER || !SMTP_PASS) { console.log(`\n📧 [dev mail] to ${to}: ${subject}\n   ${link}\n`); return; }
-  const html = `<div style="font-family:system-ui;max-width:420px;margin:auto;padding:24px"><h2>Foresight</h2><p>${intro}</p><p><a href="${link}" style="background:#35f0a0;color:#04120b;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:600">${cta}</a></p><p style="color:#777;font-size:13px">If you didn't request this, ignore this email.</p></div>`;
-  await nodemailer.createTransport({ service: "gmail", auth: { user: SMTP_USER, pass: SMTP_PASS } }).sendMail({ from: `Foresight <${SMTP_USER}>`, to, subject, html });
+// Plain-text only: short, no buttons or HTML, which new senders get filtered for far less often.
+async function sendText(to: string, subject: string, text: string) {
+  const { SMTP_USER, SMTP_PASS } = process.env;
+  if (!SMTP_USER || !SMTP_PASS) { console.log(`\n📧 [dev mail] to ${to}: ${subject}\n${text}\n`); return; }
+  await nodemailer.createTransport({ service: "gmail", auth: { user: SMTP_USER, pass: SMTP_PASS } }).sendMail({ from: `Foresight <${SMTP_USER}>`, to, subject, text });
 }
-export const mailVerify = (to: string, tok: string) => send(to, "Verify your Foresight email", "Confirm your email to unlock withdrawals.", `/verify?token=${tok}`, "Verify email");
-export const mailReset = (to: string, tok: string) => send(to, "Reset your Foresight password", "Use this link to set a new password. It expires in 1 hour.", `/reset?token=${tok}`, "Reset password");
+export const mailVerify = (to: string, code: string) => sendText(to, `${code} is your Foresight code`, `Your Foresight verification code is ${code}.\n\nIt expires in 15 minutes. If you didn't sign up, you can ignore this message.`);
+export const mailReset = (to: string, tok: string) => sendText(to, "Reset your Foresight password", `Open this link to choose a new password (valid for 1 hour):\n${base()}/reset?token=${tok}\n\nIf you didn't ask for this, you can ignore this message.`);

@@ -4,7 +4,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import * as E from "@/lib/engine";
 import { draft } from "@/lib/draft";
 import { mailReset, mailVerify } from "@/lib/mail";
-const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.token).catch((e) => console.log("mail error:", e.message)); };
+const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.code).catch((e) => console.log("mail error:", e.message)); };
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const safe = (uid?: string) => { const u = E.getUser(uid); return u ? { id: uid, name: u.name, bal: u.bal, pub: u.pub, bio: u.bio, verified: !!u.verified, wd: u.wd || [] } : null; };
@@ -30,6 +30,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
       case "forgot": { const r = E.startReset(b.email || ""); if (r) await mailReset(r.email, r.token).catch((e) => console.log("mail error:", e.message)); break; }
       case "reset": E.resetPassword(b.token, b.pw); break;
       case "withdraw": E.withdraw(need(), b.to, +b.amt); break;
+      case "verifycode": E.verifyCode(need(), String(b.code || "")); break;
       case "sweep": await E.chainSweep(); break;
       default: throw new Error("Bad action");
     }
