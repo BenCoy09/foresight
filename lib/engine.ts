@@ -32,7 +32,7 @@ function settle(m: Market) {
   return m;
 }
 export const getMarket = (id: string) => (db.markets[id] ? settle(db.markets[id]) : undefined);
-export const listMarkets = () => Object.values(db.markets).map(settle).sort((a, b) => vol(b) - vol(a) || +b.id - +a.id);
+export const listMarkets = () => Object.values(db.markets).map(settle).sort((a, b) => vol(b) - vol(a) || b.hist[0].t - a.hist[0].t);
 export const getUser = (uid?: string) => (uid ? db.users[uid] : undefined);
 export const sessionUser = (tok?: string) => (tok ? db.sessions[tok] : undefined);
 const hash = (pw: string, salt: string) => scryptSync(pw, salt, 32).toString("hex");
@@ -68,11 +68,11 @@ export function userStats(uid: string) {
 }
 export const leaderboard = () =>
   Object.entries(db.users).map(([id, u]) => ({ id, name: u.name, bal: u.bal })).sort((a, b) => b.bal - a.bal).slice(0, 20);
-export const stats = () => ({ users: Object.keys(db.users).length, markets: db.n, trades: Object.values(db.markets).reduce((s, m) => s + m.bets.length, 0) });
+export const stats = () => ({ users: Object.keys(db.users).length, markets: Object.keys(db.markets).length, trades: Object.values(db.markets).reduce((s, m) => s + m.bets.length, 0) });
 
 export async function createMarket(uid: string, b: { q: string; src: string; tag: string; days: number }) {
   if (!b.q || b.q.length < 8) throw new Error("Question too short");
-  const id = String(++db.n);
+  const id = Date.now().toString(36) + randomBytes(2).toString("hex");
   const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
   if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes);
   db.markets[id] = m; save(); return m;
@@ -108,7 +108,7 @@ export function dispute(uid: string, id: string) {
 }
 
 const SEED: any[] = [["Will Bitcoin close above $150,000 before Jan 1, 2027?", "crypto", "Pyth price feed at close", 0.34], ["Will Solana trade above $400 before March 2027?", "crypto", "Pyth price feed at close", 0.28], ["Will OpenAI release a new flagship model before July 2027?", "tech", "Official OpenAI announcement", 0.62], ["Will the Lakers reach the 2027 NBA Finals?", "sports", "NBA official results", 0.12], ["Will the Fed cut interest rates at its next meeting?", "politics", "Federal Reserve statement", 0.57], ["Will Apple announce a foldable iPhone in 2027?", "tech", "Apple press release", 0.46]];
-function seedIfEmpty() { if (db.n === 0) { SEED.forEach(([q, tag, src, p], i) => { const id = String(++db.n); db.markets[id] = { id, q, src, tag, closes: Date.now() + (20 + i * 9) * 864e5, creator: "house", y: 200 - 200 * p, n: 200 * p, bets: [], hist: [{ t: Date.now() - 864e5, p: 0.5 }, { t: Date.now(), p }], status: "open", disputes: 0 }; }); save(); } }
+function seedIfEmpty() { if (Object.keys(db.markets).length === 0) { SEED.forEach(([q, tag, src, p], i) => { const id = String(i + 1); db.markets[id] = { id, q, src, tag, closes: Date.now() + (20 + i * 9) * 864e5, creator: "house", y: 200 - 200 * p, n: 200 * p, bets: [], hist: [{ t: Date.now() - 864e5, p: 0.5 }, { t: Date.now(), p }], status: "open", disputes: 0 }; }); save(); } }
 
 const mkTok = () => randomBytes(20).toString("hex");
 export function startVerify(uid: string) { const u = db.users[uid]; if (!u || u.verified) return null; u.vtoken ||= mkTok();
@@ -139,23 +139,51 @@ export function withdraw(uid: string, to: string, amt: number) {
   u.bal -= amt; (u.wd ||= []).unshift({ t: Date.now(), to: to.trim(), amt, status: "Queued (devnet demo)" }); save();
 }
 
+let base = new Map<string, string>();
+const entities = () => {
+  const m = new Map<string, any>();
+  for (const [id, u] of Object.entries(db.users)) m.set("u:" + id, u);
+  for (const [id, x] of Object.entries(db.markets)) m.set("m:" + id, x);
+  for (const [t, uid] of Object.entries(db.sessions)) m.set("s:" + t, uid);
+  return m;
+};
+// Every user, market and session is its own row, and a save only writes rows that changed,
+// so concurrent serverless instances can no longer overwrite each other's data.
 export async function hydrate() {
   if (!sql) { Object.values(db.markets).forEach(settle); return; }
-  // Skip reloading while this instance has unsaved changes (or just loaded), so concurrent requests can't wipe each other.
+  let legacy: any = null;
   if (!dirty && Date.now() - loadedAt > 1500) {
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
-    const rows = await sql`SELECT v FROM kv WHERE k = 'db'`;
+    const rows: any[] = await sql`SELECT k, v FROM kv`;
     for (const k of Object.keys(db)) delete (db as any)[k];
-    Object.assign(db, rows[0]?.v ?? { sessions: {}, users: {}, markets: {}, n: 0 });
-    db.sessions ||= {};
+    Object.assign(db, { sessions: {}, users: {}, markets: {}, n: 0 });
+    base = new Map();
+    for (const r of rows) {
+      if (r.k === "db") { legacy = r.v; continue; }
+      const id = r.k.slice(2);
+      if (r.k.startsWith("u:")) db.users[id] = r.v; else if (r.k.startsWith("m:")) db.markets[id] = r.v; else if (r.k.startsWith("s:")) db.sessions[id] = r.v;
+      base.set(r.k, JSON.stringify(r.v));
+    }
+    if (legacy) { // one-time import of the old single-record format
+      for (const [id, u] of Object.entries(legacy.users || {})) if (!db.users[id]) db.users[id] = u as any;
+      for (const [id, x] of Object.entries(legacy.markets || {})) if (!db.markets[id]) db.markets[id] = x as any;
+      for (const [t, uid] of Object.entries(legacy.sessions || {})) if (!db.sessions[t]) db.sessions[t] = uid as any;
+      dirty = true;
+    }
     loadedAt = Date.now();
   }
   seedIfEmpty();
   Object.values(db.markets).forEach(settle);
   await flush();
+  if (legacy) await sql`DELETE FROM kv WHERE k = 'db'`;
 }
 export async function flush() {
-  if (sql && dirty) { dirty = false; await sql`INSERT INTO kv (k, v) VALUES ('db', ${JSON.stringify(db)}::jsonb) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v`; }
+  if (!sql || !dirty) return;
+  dirty = false;
+  const cur = entities(), ops: any[] = [];
+  for (const [k, v] of cur) { const j = JSON.stringify(v); if (base.get(k) !== j) { ops.push(sql`INSERT INTO kv (k, v) VALUES (${k}, ${j}::jsonb) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v`); base.set(k, j); } }
+  for (const k of [...base.keys()]) if (!cur.has(k)) { ops.push(sql`DELETE FROM kv WHERE k = ${k}`); base.delete(k); }
+  await Promise.all(ops);
 }
 if (!sql) seedIfEmpty();
 
