@@ -20,7 +20,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
       case "logout": E.logout(tok); uid = undefined; clear = true; break;
       case "draft": out = await draft(b.text); break;
       case "create": out = { id: (await E.createMarket(need(), b)).id }; break;
-      case "trade": out = { shares: await E.trade(need(), b.id, b.side, +b.amt) }; break;
+      case "trade": out = await E.trade(need(), b.id, b.side, +b.amt); break;
       case "propose": E.propose(need(), b.id, b.side); break;
       case "dispute": E.dispute(need(), b.id); break;
       case "faucet": E.faucet(need()); break;

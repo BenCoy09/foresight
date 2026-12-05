@@ -47,10 +47,11 @@ export const chain = {
     const tokenAta = getAssociatedTokenAddressSync(side === "yes" ? c.yesMint(market) : c.noMint(market), kp.publicKey);
     const bal = async () => { try { return Number((await conn().getTokenAccountBalance(tokenAta)).value.amount); } catch { return 0; } };
     const before = await bal();
-    await c.send.swap(market, dir, raw, minOutput(quoteSwap(await c.fetchMarket(market), dir, raw)));
+    const res: any = await c.send.swap(market, dir, raw, minOutput(quoteSwap(await c.fetchMarket(market), dir, raw)));
+    const sig: string = typeof res === "string" ? res : res?.signature || res?.sig || "";
     const shares = (await bal() - before) / 1e6;
     if (!(shares > 0)) throw new Error("Trade returned no shares");
-    return { shares, pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
+    return { shares, sig, wallet: kp.publicKey.toBase58(), pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
   },
   // Only works after the market's end time; the app retries until it succeeds.
   async resolve(chainId: string, outcome: "yes" | "no"): Promise<void> {

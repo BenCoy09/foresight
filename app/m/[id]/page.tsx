@@ -18,6 +18,6 @@ export default async function Page({ params }: { params: { id: string } }) { awa
     <div className="card"><Chart hist={m.hist} /><div className="mut">${vol(m).toFixed(0)} volume · {m.bets.length} trades</div></div>
     <Trade m={{ id: m.id, q: m.q, y: m.y, n: m.n, status: m.status, prop: m.prop, until: m.until, res: m.res, chainPending: m.chainPending }} isCreator={m.creator === uid} canDispute={m.bets.some((b) => b.u === uid)} />
     <div className="card"><b>How this resolves</b><p className="mut">{m.src}. Outcomes are proposed publicly, then open to a dispute window before payouts.</p></div>
-    <div className="card"><b>Activity</b>{m.bets.slice(-8).reverse().map((b, i) => <div key={i} className="mut">{b.who} bought ${b.amt} {b.side.toUpperCase()}</div>)}{m.bets.length === 0 && <div className="mut">No trades yet. Be first.</div>}</div>
+    <div className="card"><b>Activity</b>{m.bets.slice(-8).reverse().map((b, i) => <div key={i} className="mut">{b.who} bought ${b.amt} {b.side.toUpperCase()}{b.sig && <> · <a href={`https://solscan.io/tx/${b.sig}?cluster=devnet`} target="_blank" style={{ color: "var(--acc)" }}>tx ↗</a></>}</div>)}{m.bets.length === 0 && <div className="mut">No trades yet. Be first.</div>}</div>
   </>);
 }

@@ -5,7 +5,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
-export type Bet = { u: string; who: string; side: Side; amt: number; shares: number; t: number };
+export type Bet = { u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
 export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean };
 type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
@@ -83,15 +83,15 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   if (!m) throw new Error("Market not found");
   if (m.status !== "open") throw new Error("Trading closed");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
-  let shares: number;
-  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; m.y = 200 * (1 - r.pYes); m.n = 200 * r.pYes; }
+  let shares: number, sig = "", wallet = "";
+  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; m.y = 200 * (1 - r.pYes); m.n = 200 * r.pYes; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
     else { shares = m.n + amt - k / (m.y + amt); m.n = k / (m.y + amt); m.y += amt; }
   }
-  u.bal -= amt; m.bets.push({ u: uid, who: u.name, side, amt, shares, t: Date.now() }); m.hist.push({ t: Date.now(), p: price(m) });
-  save(); return shares;
+  u.bal -= amt; m.bets.push({ u: uid, who: u.name, side, amt, shares, t: Date.now(), sig, wallet }); m.hist.push({ t: Date.now(), p: price(m) });
+  save(); return { shares, sig, wallet };
 }
 
 export function propose(uid: string, id: string, side: Side) {
