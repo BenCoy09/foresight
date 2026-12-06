@@ -13,6 +13,9 @@ export default function Fund() {
   return (<><h1>Wallet</h1>
     <div className="card"><div className="mut">Available balance</div><div className="big">${u.bal.toFixed(2)}</div>
       <p className="mut">Test funds only. You can top up once a day.</p><div className="row"><button onClick={() => act("faucet", "✓ $100 added")}>Add $100 test funds</button><span className="mut">{msg}</span></div></div>
+    <div className="card"><b>Invite friends: you both get $50</b><p className="mut">Each friend who signs up with your link adds $50 test funds to both of you.</p>
+      <div className="row"><button className="ghost" onClick={() => { navigator.clipboard.writeText(`${window.location.origin}/signup?ref=${u.id}`); setMsg("Invite link copied"); }}>Copy invite link</button>
+        <a className="btn ghost" target="_blank" href={`https://t.me/share/url?url=${encodeURIComponent(`${window.location.origin}/signup?ref=${u.id}`)}&text=${encodeURIComponent("Trade prediction markets on Solana with free test funds")}`}>Share on Telegram</a></div></div>
     <details className="card"><summary style={{ cursor: "pointer", fontWeight: 600 }}>Advanced: wallet address and withdrawals</summary>
       <div style={{ textAlign: "center", margin: "16px 0" }}><div style={{ background: "#fff", padding: 8, borderRadius: 12, width: 156, margin: "0 auto 10px" }}>{qr && <img src={qr} width={140} height={140} alt="Wallet QR" />}</div>
         <p className="mut" style={{ wordBreak: "break-all", fontSize: 12 }}>{u.pub}</p>

@@ -1,13 +1,14 @@
 import fs from "fs";
+import { parseOracle, priceAt } from "./oracle";
 import { neon } from "@neondatabase/serverless";
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
-export type Bet = { u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean };
-type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
+export type Bet = { id?: string; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number };
+type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
 const F = "data.json", g = globalThis as any;
@@ -24,7 +25,7 @@ for (const k of Object.keys(db.users)) if (!(db.users[k] as any).email) delete d
 const DISPUTE = Number(process.env.DISPUTE_SEC || 120) * 1000;
 
 export const price = (m: Market) => m.n / (m.y + m.n);
-export const vol = (m: Market) => m.bets.reduce((s, b) => s + b.amt, 0);
+export const vol = (m: Market) => m.bets.reduce((s, b) => s + Math.abs(b.amt), 0);
 
 function settle(m: Market) {
   if (m.status === "proposed" && m.until && Date.now() > m.until) {
@@ -40,14 +41,16 @@ export const getUser = (uid?: string) => (uid ? db.users[uid] : undefined);
 export const sessionUser = (tok?: string) => (tok ? db.sessions[tok] : undefined);
 const hash = (pw: string, salt: string) => scryptSync(pw, salt, 32).toString("hex");
 function session(uid: string) { const t = randomBytes(24).toString("hex"); db.sessions[t] = uid; save(); return t; }
-export function signup(email: string, name: string, pw: string) {
+export function signup(email: string, name: string, pw: string, ref?: string) {
   email = (email || "").trim().toLowerCase(); name = (name || "").trim();
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Enter a valid email");
   if (name.length < 2 || name.length > 20) throw new Error("Name must be 2 to 20 characters");
   if ((pw || "").length < 8) throw new Error("Password needs 8+ characters");
   if (Object.values(db.users).some((u) => u.email === email)) throw new Error("Email already registered");
   const uid = randomBytes(4).toString("hex"), kp = Keypair.generate(), salt = randomBytes(16).toString("hex");
-  db.users[uid] = { name, email, salt, hash: hash(pw, salt), bal: 100, pub: kp.publicKey.toBase58(), secret: Buffer.from(kp.secretKey).toString("base64"), bio: "", joined: Date.now(), faucet: Date.now() };
+  db.users[uid] = { name, email, salt, hash: hash(pw, salt), bal: 100, pub: kp.publicKey.toBase58(), secret: Buffer.from(kp.secretKey).toString("base64"), bio: "", joined: Date.now(), faucet: Date.now(), funded: 100 };
+  const rf = ref ? db.users[ref] : undefined; // invite bonus: $50 each
+  if (rf && ref !== uid) { rf.bal += 50; rf.funded = (rf.funded ?? 100) + 50; rf.refs = (rf.refs || 0) + 1; db.users[uid].bal += 50; db.users[uid].funded = 150; }
   return { uid, token: session(uid) };
 }
 export function login(email: string, pw: string) {
@@ -59,24 +62,39 @@ export const logout = (tok?: string) => { if (tok) { delete db.sessions[tok]; sa
 export function faucet(uid: string) {
   const u = db.users[uid], left = u.faucet + 864e5 - Date.now();
   if (left > 0) throw new Error(`Next claim in ${Math.ceil(left / 36e5)}h`);
-  u.bal += 100; u.faucet = Date.now(); save();
+  u.bal += 100; u.funded = (u.funded ?? 100) + 100; u.faucet = Date.now(); save();
 }
 export function setProfile(uid: string, name: string, bio: string) {
   name = (name || "").trim(); if (name.length < 2 || name.length > 20) throw new Error("Name must be 2 to 20 characters");
   db.users[uid].name = name; db.users[uid].bio = (bio || "").slice(0, 160); save();
 }
 export function userStats(uid: string) {
-  const ms = Object.values(db.markets), bets = ms.flatMap((m) => m.bets.filter((b) => b.u === uid).map((b) => ({ ...b, m }))), done = bets.filter((b) => b.m.status === "final");
-  return { trades: bets.length, volume: bets.reduce((s, b) => s + b.amt, 0), winRate: done.length ? done.filter((b) => b.side === b.m.res).length / done.length : null, created: ms.filter((m) => m.creator === uid), bets: bets.slice(-10).reverse() };
+  const ms = Object.values(db.markets), bets = ms.flatMap((m) => m.bets.filter((b) => b.u === uid).map((b) => ({ ...b, m }))), done = bets.filter((b) => b.m.status === "final" && b.amt > 0);
+  return { trades: bets.length, volume: bets.reduce((s, b) => s + Math.abs(b.amt), 0), winRate: done.length ? done.filter((b) => b.side === b.m.res).length / done.length : null, created: ms.filter((m) => m.creator === uid), bets: bets.slice(-10).reverse() };
 }
-export const leaderboard = () =>
-  Object.entries(db.users).map(([id, u]) => ({ id, name: u.name, bal: u.bal })).sort((a, b) => b.bal - a.bal).slice(0, 20);
+export function leaderboard() {
+  const mark: Record<string, number> = {}, trades: Record<string, number> = {};
+  for (const m of Object.values(db.markets)) {
+    const p = price(m);
+    for (const b of m.bets) {
+      trades[b.u] = (trades[b.u] || 0) + 1;
+      if (m.status !== "final") mark[b.u] = (mark[b.u] || 0) + b.shares * (b.side === "yes" ? p : 1 - p); // open positions at today's price
+    }
+  }
+  return Object.entries(db.users).filter(([id]) => trades[id]).map(([id, u]) => {
+    const value = u.bal + (mark[id] || 0);
+    return { id, name: u.name, trades: trades[id], value, profit: value - (u.funded ?? 100) };
+  }).sort((a, b) => b.profit - a.profit).slice(0, 50);
+}
 export const stats = () => ({ users: Object.keys(db.users).length, markets: Object.keys(db.markets).length, trades: Object.values(db.markets).reduce((s, m) => s + m.bets.length, 0) });
 
-export async function createMarket(uid: string, b: { q: string; src: string; tag: string; days: number }) {
+export async function createMarket(uid: string, b: { q: string; src: string; tag: string; days: number; auto?: boolean }) {
   if (!b.q || b.q.length < 8) throw new Error("Question too short");
+  if (Object.values(db.markets).filter((x) => x.creator === uid && x.hist[0].t > Date.now() - 864e5).length >= 10) throw new Error("Daily limit reached: 10 new markets per day");
   const id = Date.now().toString(36) + randomBytes(2).toString("hex");
   const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
+  const o = b.auto ? parseOracle(b.q) : null;
+  if (o) { m.oracle = o; m.src = `Pyth ${o.pair} price at close (${o.dir === "above" ? "at or above" : "below"} $${o.threshold.toLocaleString("en-US")} = YES)`; }
   if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes);
   db.markets[id] = m; save(); return m;
 }
@@ -85,6 +103,7 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   const u = db.users[uid], m = getMarket(id);
   if (!m) throw new Error("Market not found");
   if (m.status !== "open") throw new Error("Trading closed");
+  if (Date.now() >= m.closes) throw new Error("This market has closed for trading");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
   let shares: number, sig = "", wallet = "", pYes = -1;
   if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
@@ -97,13 +116,14 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   const u2 = db.users[uid], m2 = db.markets[id];
   if (!u2 || !m2) throw new Error("Please try again");
   if (pYes >= 0) { m2.y = 200 * (1 - pYes); m2.n = 200 * pYes; }
-  u2.bal -= amt; m2.bets.push({ u: uid, who: u2.name, side, amt, shares, t: Date.now(), sig, wallet }); m2.hist.push({ t: Date.now(), p: price(m2) });
+  u2.bal -= amt; m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt, shares, t: Date.now(), sig, wallet }); m2.hist.push({ t: Date.now(), p: price(m2) });
   save(); return { shares, sig, wallet };
 }
 
 export function propose(uid: string, id: string, side: Side) {
   const m = getMarket(id);
   if (!m || m.creator !== uid) throw new Error("Only the creator can resolve");
+  if (m.oracle) throw new Error("This market resolves automatically from Pyth");
   if (m.status === "final") throw new Error("Already final");
   m.status = "proposed"; m.prop = side; m.until = Date.now() + DISPUTE; save();
 }
@@ -147,17 +167,18 @@ export function withdraw(uid: string, to: string, amt: number) {
 }
 
 let base = new Map<string, string>();
+const stripBets = (m: Market) => { const { bets, ...rest } = m; return rest; };
 const entities = () => {
   const m = new Map<string, any>();
   for (const [id, u] of Object.entries(db.users)) m.set("u:" + id, u);
-  for (const [id, x] of Object.entries(db.markets)) m.set("m:" + id, x);
+  for (const [id, x] of Object.entries(db.markets)) { m.set("m:" + id, stripBets(x)); for (const b of x.bets) m.set(`b:${id}:${b.id}`, b); } // every trade is its own row
   for (const [t, uid] of Object.entries(db.sessions)) m.set("s:" + t, uid);
   return m;
 };
 // Every user, market and session is its own row, and a save only writes rows that changed,
 // so concurrent serverless instances can no longer overwrite each other's data.
 export async function hydrate() {
-  if (!sql) { Object.values(db.markets).forEach(settle); return; }
+  if (!sql) { Object.values(db.markets).forEach(settle); await oracleSweep(); return; }
   let legacy: any = null;
   if (!dirty && active === 0 && Date.now() - loadedAt > 300) {
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
@@ -165,15 +186,33 @@ export async function hydrate() {
     for (const k of Object.keys(db)) delete (db as any)[k];
     Object.assign(db, { sessions: {}, users: {}, markets: {}, n: 0 });
     base = new Map();
+    const pending: { mid: string; b: any; k?: string }[] = [];
     for (const r of rows) {
       if (r.k === "db") { legacy = r.v; continue; }
       const id = r.k.slice(2);
-      if (r.k.startsWith("u:")) db.users[id] = r.v; else if (r.k.startsWith("m:")) db.markets[id] = r.v; else if (r.k.startsWith("s:")) db.sessions[id] = r.v;
+      if (r.k.startsWith("u:")) db.users[id] = r.v;
+      else if (r.k.startsWith("s:")) db.sessions[id] = r.v;
+      else if (r.k.startsWith("m:")) {
+        const { bets = [], ...rest } = r.v;
+        db.markets[id] = { ...rest, bets: [] } as any;
+        // if old rows still embed trades, remember the full row so the next save rewrites it without them
+        base.set(r.k, JSON.stringify(bets.length ? r.v : rest));
+        bets.forEach((b: any, i: number) => pending.push({ mid: id, b: { ...b, id: b.id || `old-${b.t}-${i}` } }));
+        continue;
+      } else if (r.k.startsWith("b:")) { pending.push({ mid: r.k.split(":")[1], b: r.v, k: r.k }); continue; }
       base.set(r.k, JSON.stringify(r.v));
     }
+    const seen = new Set<string>();
+    for (const p of pending) {
+      const m = db.markets[p.mid], key = p.mid + ":" + p.b.id;
+      if (!m || seen.has(key)) continue;
+      seen.add(key); m.bets.push(p.b);
+      if (p.k) base.set(p.k, JSON.stringify(p.b));
+    }
+    for (const m of Object.values(db.markets)) m.bets.sort((a, b) => a.t - b.t);
     if (legacy) { // one-time import of the old single-record format
       for (const [id, u] of Object.entries(legacy.users || {})) if (!db.users[id]) db.users[id] = u as any;
-      for (const [id, x] of Object.entries(legacy.markets || {})) if (!db.markets[id]) db.markets[id] = x as any;
+      for (const [id, x] of Object.entries(legacy.markets || {})) if (!db.markets[id]) db.markets[id] = { ...(x as any), bets: ((x as any).bets || []).map((b: any, i: number) => ({ ...b, id: b.id || `old-${b.t}-${i}` })) };
       for (const [t, uid] of Object.entries(legacy.sessions || {})) if (!db.sessions[t]) db.sessions[t] = uid as any;
       dirty = true;
     }
@@ -181,6 +220,7 @@ export async function hydrate() {
   }
   seedIfEmpty();
   Object.values(db.markets).forEach(settle);
+  await oracleSweep();
   await flush();
   if (legacy) await sql`DELETE FROM kv WHERE k = 'db'`;
 }
@@ -209,4 +249,63 @@ export function verifyCode(uid: string, code: string) {
   const u = db.users[uid];
   if (!u || !u.vcode || (u.vexp || 0) < Date.now() || u.vcode !== code.trim()) throw new Error("That code is wrong or expired");
   u.verified = true; save();
+}
+
+export async function dbCounts() {
+  if (!sql) return null;
+  const rows: any[] = await sql`SELECT left(k, 1) AS t, count(*)::int AS n FROM kv GROUP BY 1`;
+  return Object.fromEntries(rows.map((r) => [r.t, r.n])); // u users, m markets, b trades, s sessions
+}
+
+export function positions(uid: string) {
+  const out: any[] = [];
+  for (const m of Object.values(db.markets)) {
+    const p = price(m);
+    for (const side of ["yes", "no"] as Side[]) {
+      const bs = m.bets.filter((b) => b.u === uid && b.side === side);
+      if (!bs.length) continue;
+      const cost = bs.reduce((s, b) => s + b.amt, 0), shares = bs.reduce((s, b) => s + b.shares, 0), open = m.status !== "final";
+      out.push({ id: m.id, q: m.q, side, cost, shares, open, res: m.res, value: open ? shares * (side === "yes" ? p : 1 - p) : m.res === side ? shares : 0 });
+    }
+  }
+  return out.sort((a, b) => Number(b.open) - Number(a.open) || b.cost - a.cost);
+}
+
+// Settles price markets automatically from the Pyth price at the exact close time.
+export async function oracleSweep() {
+  for (const m0 of Object.values(db.markets)) {
+    if (!m0.oracle || m0.status !== "open" || Date.now() < m0.closes) continue;
+    try {
+      const price = await priceAt(m0.oracle.feed, Math.floor(m0.closes / 1000));
+      const m = db.markets[m0.id];
+      if (!m || m.status !== "open" || !m.oracle) continue; // re-check after the await
+      m.oraclePrice = price;
+      m.prop = (m.oracle.dir === "above" ? price >= m.oracle.threshold : price < m.oracle.threshold) ? "yes" : "no";
+      m.status = "proposed"; m.until = Date.now() - 1; settle(m); // pays winners immediately
+    } catch (e: any) { console.log("oracle pending:", e.message); }
+  }
+}
+
+// Sell part or all of a position back to the market at the current price.
+export async function sell(uid: string, id: string, side: Side, frac: number) {
+  const u = db.users[uid], m = getMarket(id);
+  if (!u || !m) throw new Error("Market not found");
+  if (m.status !== "open" || Date.now() >= m.closes) throw new Error("Trading is closed");
+  const held = m.bets.filter((b) => b.u === uid && b.side === side).reduce((s, b) => s + b.shares, 0);
+  const shares = held * Math.min(1, Math.max(0, frac));
+  if (!(shares > 0.0001)) throw new Error("You don't hold any " + side.toUpperCase() + " shares here");
+  let proceeds: number, sig = "", wallet = "", pYes = -1;
+  if (LIVE && m.chainId) { const r = await chain.sell(u.secret, m.chainId, side, shares); proceeds = r.proceeds; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  else {
+    const k = m.y * m.n, A = (side === "yes" ? m.y : m.n) + shares, B = side === "yes" ? m.n : m.y;
+    proceeds = ((A + B) - Math.sqrt(Math.max(0, (A + B) ** 2 - 4 * (A * B - k)))) / 2;
+    if (side === "yes") { m.y = A - proceeds; m.n = B - proceeds; } else { m.n = A - proceeds; m.y = B - proceeds; }
+  }
+  const u2 = db.users[uid], m2 = db.markets[id];
+  if (!u2 || !m2) throw new Error("Please try again");
+  if (pYes >= 0) { m2.y = 200 * (1 - pYes); m2.n = 200 * pYes; }
+  u2.bal += proceeds;
+  m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt: -proceeds, shares: -shares, t: Date.now(), sig, wallet });
+  m2.hist.push({ t: Date.now(), p: price(m2) });
+  save(); return { proceeds, sig, wallet };
 }

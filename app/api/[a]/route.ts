@@ -17,7 +17,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
     let out: any = {};
     switch (params.a) {
       case "me": break;
-      case "signup": case "login": { const r = params.a === "signup" ? E.signup(b.email, b.name, b.pw) : E.login(b.email, b.pw); uid = r.uid; newTok = r.token; if (params.a === "signup") await verifyMail(uid); break; }
+      case "signup": case "login": { const r = params.a === "signup" ? E.signup(b.email, b.name, b.pw, b.ref) : E.login(b.email, b.pw); uid = r.uid; newTok = r.token; if (params.a === "signup") await verifyMail(uid); break; }
       case "logout": E.logout(tok); uid = undefined; clear = true; break;
       case "draft": out = await draft(b.text); break;
       case "create": out = { id: (await E.createMarket(need(), b)).id }; break;
@@ -32,6 +32,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
       case "reset": E.resetPassword(b.token, b.pw); break;
       case "withdraw": E.withdraw(need(), b.to, +b.amt); break;
       case "verifycode": E.verifyCode(need(), String(b.code || "")); break;
+      case "sell": out = await E.sell(need(), b.id, b.side, +b.frac); break;
       case "sweep": await E.chainSweep(); break;
       default: throw new Error("Bad action");
     }
@@ -45,5 +46,5 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
 
 export async function GET() {
   await E.hydrate();
-  return NextResponse.json({ ...E.stats(), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo" });
+  return NextResponse.json({ ...E.stats(), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo", rows: await E.dbCounts().catch((e: any) => String(e.message)) });
 }

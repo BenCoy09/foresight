@@ -53,6 +53,19 @@ export const chain = {
     if (!(shares > 0)) throw new Error("Trade returned no shares");
     return { shares, sig, wallet: kp.publicKey.toBase58(), pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
   },
+  // Sells shares back to the pool for mUSDC with an exact quote.
+  async sell(secret: string, chainId: string, side: "yes" | "no", shares: number) {
+    const kp = Keypair.fromSecretKey(Buffer.from(secret, "base64")), c = client(kp), market = pdaOf(chainId);
+    await fund(kp, 0);
+    const dir = side === "yes" ? "yesToUsdc" : "noToUsdc", raw = Math.floor(shares * 1e6), ua = getAssociatedTokenAddressSync(USDC_MINT, kp.publicKey);
+    const bal = async () => { try { return Number((await conn().getTokenAccountBalance(ua)).value.amount); } catch { return 0; } };
+    const before = await bal();
+    const res: any = await c.send.swap(market, dir, raw, minOutput(quoteSwap(await c.fetchMarket(market), dir, raw)));
+    const sig: string = typeof res === "string" ? res : res?.signature || res?.sig || "";
+    const proceeds = (await bal() - before) / 1e6;
+    if (!(proceeds > 0)) throw new Error("Sale returned nothing");
+    return { proceeds, sig, wallet: kp.publicKey.toBase58(), pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
+  },
   // Only works after the market's end time; the app retries until it succeeds.
   async resolve(chainId: string, outcome: "yes" | "no"): Promise<void> {
     await client(builder()).send.resolveMarket(pdaOf(chainId), outcome);

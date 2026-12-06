@@ -29,7 +29,8 @@ Prediction markets have a distribution and onboarding problem. Creating a market
 | Persistence (Neon Postgres, with local JSON fallback) | Done |
 | Market pricing | Off-chain constant-product stand-in (demo mode) |
 | On-chain trading on the official PREDICT pm-AMM (devnet) via `@pm-amm/sdk` | Integrated (`MODE=live`): create, swap with exact quotes, resolve, claim |
-| Oracle auto-resolution (Pyth) | Planned |
+| Pyth auto-resolution for crypto price markets (Hermes, price at exact close time) | Done |
+| Selling positions before close (off-chain and on-chain via `yesToUsdc` / `noToUsdc`) | Done |
 
 ## Architecture
 
