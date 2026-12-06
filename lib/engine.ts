@@ -1,5 +1,5 @@
 import fs from "fs";
-import { feedFor, latestPrice, parseOracle, priceAt } from "./oracle";
+import { feedFor, latestPrice, parseOracle, priceAt, used } from "./oracle";
 import { neon } from "@neondatabase/serverless";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
@@ -7,7 +7,7 @@ import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
 export type Bet = { id?: string; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number; resolvedAt?: number; rolling?: string };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below"; source?: string }; oraclePrice?: number; resolvedAt?: number; rolling?: string };
 type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; seen?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
@@ -24,6 +24,7 @@ db.sessions ||= {};
 for (const k of Object.keys(db.users)) if (!(db.users[k] as any).email) delete db.users[k]; // drop pre-auth demo users
 const DISPUTE = Number(process.env.DISPUTE_SEC || 120) * 1000;
 
+const SRC = () => (process.env.PYTH_API_KEY ? "Pyth" : "Coinbase");
 export const price = (m: Market) => m.n / (m.y + m.n);
 export const vol = (m: Market) => m.bets.reduce((s, b) => s + Math.abs(b.amt), 0);
 
@@ -107,7 +108,7 @@ export async function createMarket(uid: string, b: { q: string; src: string; tag
   const id = Date.now().toString(36) + randomBytes(2).toString("hex");
   const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
   const o = b.auto ? parseOracle(b.q) : null;
-  if (o) { m.oracle = o; m.src = `Pyth ${o.pair} price at close (${o.dir === "above" ? "at or above" : "below"} $${o.threshold.toLocaleString("en-US")} = YES)`; }
+  if (o) { m.oracle = { ...o, source: SRC() }; m.src = `${SRC()} ${o.pair} price at close (${o.dir === "above" ? "at or above" : "below"} $${o.threshold.toLocaleString("en-US")} = YES)`; }
   if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes);
   db.markets[id] = m; save(); return m;
 }
@@ -143,7 +144,7 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
 export function propose(uid: string, id: string, side: Side) {
   const m = getMarket(id);
   if (!m || m.creator !== uid) throw new Error("Only the creator can resolve");
-  if (m.oracle) throw new Error("This market resolves automatically from Pyth");
+  if (m.oracle) throw new Error("This market resolves automatically from a live price feed");
   if (m.status === "final") throw new Error("Already final");
   m.status = "proposed"; m.prop = side; m.until = Date.now() + DISPUTE; save();
 }
@@ -299,10 +300,11 @@ export async function oracleSweep() {
   for (const m0 of Object.values(db.markets)) {
     if (!m0.oracle || m0.status !== "open" || Date.now() < m0.closes) continue;
     try {
-      const price = await priceAt(m0.oracle.feed, Math.floor(m0.closes / 1000));
+      const price = await priceAt(m0.oracle.feed, Math.floor(m0.closes / 1000), m0.oracle.pair);
       const m = db.markets[m0.id];
       if (!m || m.status !== "open" || !m.oracle) continue; // re-check after the await
       m.oraclePrice = price;
+      if (used.source) m.oracle.source = used.source; // record the source that actually settled it
       m.prop = (m.oracle.dir === "above" ? price >= m.oracle.threshold : price < m.oracle.threshold) ? "yes" : "no";
       m.status = "proposed"; m.until = Date.now() - 1; settle(m); // pays winners immediately
     } catch (e: any) { console.log("oracle pending:", e.message); }
@@ -373,10 +375,12 @@ export async function rollingSweep() {
     const id = "r" + key + slot.toString(36);
     if (db.markets[id]) continue;
     try {
-      const [pair, feed] = feedFor(key), thr = Math.round((await latestPrice(feed)) / step) * step;
+      const [pair, feed] = feedFor(key), thr = Math.round((await latestPrice(feed, pair)) / step) * step;
       if (db.markets[id] || !(thr > 0)) continue;
-      db.markets[id] = { id, q: `Will ${label} be above $${thr.toLocaleString("en-US")} at ${hh}:00 UTC?`, src: `Pyth ${pair} price at close (at or above $${thr.toLocaleString("en-US")} = YES)`, tag: "crypto", closes: slot, creator: "house", y: 100, n: 100, bets: [], hist: [{ t: now, p: 0.5 }], status: "open", disputes: 0, oracle: { pair, feed, threshold: thr, dir: "above" }, rolling: key };
+      db.markets[id] = { id, q: `Will ${label} be above $${thr.toLocaleString("en-US")} at ${hh}:00 UTC?`, src: `${used.source || SRC()} ${pair} price at close (at or above $${thr.toLocaleString("en-US")} = YES)`, tag: "crypto", closes: slot, creator: "house", y: 100, n: 100, bets: [], hist: [{ t: now, p: 0.5 }], status: "open", disputes: 0, oracle: { pair, feed, threshold: thr, dir: "above", source: used.source || SRC() }, rolling: key };
       save();
-    } catch (e: any) { console.log("rolling market skipped:", e.message); }
+    } catch (e: any) { dbg.rollingError = e.message; console.log("rolling market skipped:", e.message); }
   }
 }
+
+export const dbg: { rollingError: string } = { rollingError: "" };

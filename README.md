@@ -29,7 +29,7 @@ Prediction markets have a distribution and onboarding problem. Creating a market
 | Persistence (Neon Postgres, with local JSON fallback) | Done |
 | Market pricing | Off-chain constant-product stand-in (demo mode) |
 | On-chain trading on the official PREDICT pm-AMM (devnet) via `@pm-amm/sdk` | Integrated (`MODE=live`): create, swap with exact quotes, resolve, claim |
-| Pyth auto-resolution for crypto price markets (Hermes, price at exact close time) | Done |
+| Auto-resolution for crypto price markets: Pyth when an API key is set, otherwise Coinbase then Kraken public prices (price at the exact close time) | Done |
 | Hourly auto-markets for BTC, ETH and SOL (Pyth-settled), starter markets open on-chain at first trade | Done |
 | Selling positions before close (off-chain and on-chain via `yesToUsdc` / `noToUsdc`) | Done |
 

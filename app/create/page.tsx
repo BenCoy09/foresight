@@ -19,7 +19,7 @@ export default function Create() {
       <label className="mut">Resolution source</label><input value={d.src} onChange={(e) => set("src", e.target.value)} />
       <div className="grid"><div><label className="mut">Category</label><select value={d.tag} onChange={(e) => set("tag", e.target.value)}>{["crypto", "sports", "politics", "tech", "other"].map((t) => <option key={t}>{t}</option>)}</select></div>
         <div><label className="mut">Closes in (days; 0.01 is about 15 min)</label><input type="number" value={d.days} onChange={(e) => set("days", e.target.value)} /></div></div>
-      {o && <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "4px 0 14px", color: "var(--tx)", fontSize: 14 }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} style={{ width: "auto", margin: 0 }} />Auto-resolve from Pyth: {o.pair} {o.dir === "above" ? "at or above" : "below"} ${o.threshold.toLocaleString("en-US")} at close = YES</label>}
+      {o && <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "4px 0 14px", color: "var(--tx)", fontSize: 14 }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} style={{ width: "auto", margin: 0 }} />Auto-resolve from the live price: {o.pair} {o.dir === "above" ? "at or above" : "below"} ${o.threshold.toLocaleString("en-US")} at close = YES</label>}
       <button onClick={make} disabled={busy}>Launch market 🚀</button></div>}
   </>);
 }
