@@ -17,7 +17,9 @@ export function parseOracle(q: string) {
 }
 
 // The Pyth price at an exact past time, so anyone can verify the settlement.
-export async function priceAt(feed: string, tsSec: number): Promise<number> {
+export const feedFor = (k: string) => FEEDS[k];
+export const latestPrice = (feed: string) => priceAt(feed, "latest");
+export async function priceAt(feed: string, tsSec: number | "latest"): Promise<number> {
   const headers: Record<string, string> = process.env.PYTH_API_KEY ? { authorization: `Bearer ${process.env.PYTH_API_KEY}` } : {};
   const r = await fetch(`${process.env.PYTH_URL || "https://hermes.pyth.network"}/v2/updates/price/${tsSec}?ids[]=${feed}&parsed=true`, { headers, cache: "no-store" });
   if (!r.ok) throw new Error("Pyth " + r.status);

@@ -33,10 +33,10 @@ async function fund(kp: Keypair, needUsdc: number) {
 
 export const chain = {
   // Creates a market seeded with 50 mUSDC. The program requires a duration of at least 300 s.
-  async createMarket(question: string, closesMs: number): Promise<string> {
+  async createMarket(question: string, closesMs: number, p = 0.5): Promise<string> {
     const kp = builder(); await fund(kp, 50);
     const durationSecs = Math.max(300, Math.ceil((closesMs - Date.now()) / 1000));
-    const { marketId, marketPda } = await client(kp).send.createMarket({ name: question.slice(0, 64), durationSecs, initialPriceBps: 5000, depositUsdc: 50 });
+    const { marketId, marketPda } = await client(kp).send.createMarket({ name: question.slice(0, 64), durationSecs, initialPriceBps: Math.round(Math.min(0.95, Math.max(0.05, p)) * 10000), depositUsdc: 50 });
     return `${marketId}|${marketPda}`;
   },
   // Buys YES or NO with mUSDC using an exact quote. Returns shares and the program's current YES price.

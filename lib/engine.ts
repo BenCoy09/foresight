@@ -1,5 +1,5 @@
 import fs from "fs";
-import { parseOracle, priceAt } from "./oracle";
+import { feedFor, latestPrice, parseOracle, priceAt } from "./oracle";
 import { neon } from "@neondatabase/serverless";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
@@ -7,7 +7,7 @@ import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
 export type Bet = { id?: string; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number; resolvedAt?: number };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number; resolvedAt?: number; rolling?: string };
 type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; seen?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
@@ -118,8 +118,15 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   if (m.status !== "open") throw new Error("Trading closed");
   if (Date.now() >= m.closes) throw new Error("This market has closed for trading");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
+  if (LIVE && !m.chainId) { // starter and hourly markets go on-chain the moment someone first trades them
+    if (m.closes - Date.now() < 6 * 60e3) throw new Error("This market closes too soon to open on-chain trading");
+    const cid = await chain.createMarket(m.q, m.closes, price(m));
+    const mm = db.markets[id]; if (!mm) throw new Error("Please try again");
+    mm.chainId = mm.chainId || cid; // if another trader got there first, use theirs
+    save();
+  }
   let shares: number, sig = "", wallet = "", pYes = -1;
-  if (LIVE && m.chainId) { const r = await chain.buy(dec(u.secret), m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  if (LIVE && db.markets[id]?.chainId) { const r = await chain.buy(dec(u.secret), db.markets[id].chainId!, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
@@ -191,7 +198,8 @@ const entities = () => {
 // Every user, market and session is its own row, and a save only writes rows that changed,
 // so concurrent serverless instances can no longer overwrite each other's data.
 export async function hydrate() {
-  if (!sql) { migrateKeys(); Object.values(db.markets).forEach(settle); await oracleSweep(); return; }
+  if (!sql) { migrateKeys(); Object.values(db.markets).forEach(settle); await rollingSweep();
+  await oracleSweep(); return; }
   let legacy: any = null;
   if (active === 0) { // always read fresh data at the start of a request
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
@@ -234,6 +242,7 @@ export async function hydrate() {
   migrateKeys();
   seedIfEmpty();
   Object.values(db.markets).forEach(settle);
+  await rollingSweep();
   await oracleSweep();
   await flush();
   if (legacy) await sql`DELETE FROM kv WHERE k = 'db'`;
@@ -353,3 +362,21 @@ export function results(uid: string) {
   return out;
 }
 export function ack(uid: string) { db.users[uid].seen = Date.now(); save(); }
+
+// Keeps hourly "above $X at HH:00 UTC" markets open for BTC, ETH and SOL, so something always resolves soon.
+let lastRolling = 0;
+export async function rollingSweep() {
+  if (Date.now() - lastRolling < 60000) return;
+  lastRolling = Date.now();
+  const now = Date.now(), H = 36e5, slot = Math.ceil((now + 25 * 6e4) / H) * H, hh = String(new Date(slot).getUTCHours()).padStart(2, "0");
+  for (const [key, label, step] of [["btc", "Bitcoin", 100], ["eth", "Ethereum", 10], ["sol", "Solana", 1]] as [string, string, number][]) {
+    const id = "r" + key + slot.toString(36);
+    if (db.markets[id]) continue;
+    try {
+      const [pair, feed] = feedFor(key), thr = Math.round((await latestPrice(feed)) / step) * step;
+      if (db.markets[id] || !(thr > 0)) continue;
+      db.markets[id] = { id, q: `Will ${label} be above $${thr.toLocaleString("en-US")} at ${hh}:00 UTC?`, src: `Pyth ${pair} price at close (at or above $${thr.toLocaleString("en-US")} = YES)`, tag: "crypto", closes: slot, creator: "house", y: 100, n: 100, bets: [], hist: [{ t: now, p: 0.5 }], status: "open", disputes: 0, oracle: { pair, feed, threshold: thr, dir: "above" }, rolling: key };
+      save();
+    } catch (e: any) { console.log("rolling market skipped:", e.message); }
+  }
+}

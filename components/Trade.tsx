@@ -5,6 +5,7 @@ export default function Trade({ m, isCreator, canDispute }: { m: any; isCreator:
   const r = useRouter(); const [amt, setAmt] = useState(10); const [msg, setMsg] = useState<any>(""); const [called, setCalled] = useState(""); const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => { setNow(Date.now()); if (m.chainPending) fetch("/api/sweep", { method: "POST", body: "{}" }); r.refresh(); }, 4000); return () => clearInterval(t); }, [m.chainPending]);
   const call = async (a: string, body: any) => {
+    setMsg(a === "trade" ? "Confirming on-chain… this can take a few seconds" : "Working…");
     const x = await fetch("/api/" + a, { method: "POST", body: JSON.stringify({ id: m.id, ...body }) }).then((r) => r.json());
     const link = x.sig ? `https://solscan.io/tx/${x.sig}?cluster=devnet` : x.wallet ? `https://solscan.io/account/${x.wallet}?cluster=devnet` : ""; setMsg(x.ok ? (a === "trade" ? <span>✓ Bought {x.shares?.toFixed(1)} shares{link && <> · <a href={link} target="_blank" style={{ color: "var(--acc)" }}>view on Solscan ↗</a></>}</span> : a === "sell" ? <span>✓ Sold for ${x.proceeds?.toFixed(2)}{link && <> · <a href={link} target="_blank" style={{ color: "var(--acc)" }}>view on Solscan ↗</a></>}</span> : "✓ Done") : x.error); if (!x.ok && /Sign in/.test(x.error)) r.push("/signup"); if (a === "trade" && x.ok) setCalled(`I'm ${String(body.side).toUpperCase()} on: ${m.q}`);
     [0, 800, 2000].forEach((ms) => setTimeout(() => r.refresh(), ms)); window.dispatchEvent(new Event("bal"));
