@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import Avatar from "@/components/Avatar";
 import { hydrate, leaderboard, sessionUser } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export default async function Top() {
   await hydrate();
   const me = sessionUser(cookies().get("sid")?.value), rows = leaderboard(), medal = ["🥇", "🥈", "🥉"];

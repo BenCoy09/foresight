@@ -6,7 +6,7 @@ import { post } from "@/lib/api";
 export default function Auth({ mode }: { mode: "login" | "signup" }) {
   const r = useRouter(), [f, setF] = useState({ email: "", name: "", pw: "" }), [err, setErr] = useState(""), [b, setB] = useState(false), s = mode === "signup";
   const go = async () => { setB(true); setErr(""); let ref: string | undefined; try { ref = localStorage.getItem("ref") || undefined; } catch { /* storage unavailable */ }
-    const x = await post(mode, { ...f, ref }); setB(false); if (x.ok) { window.dispatchEvent(new Event("bal")); r.push("/markets"); r.refresh(); } else setErr(x.error); };
+    const x = await post(mode, { ...f, ref }); setB(false); if (x.ok) { window.dispatchEvent(new Event("bal")); { const nx = new URLSearchParams(window.location.search).get("next"); r.push(nx && nx.startsWith("/") && !nx.startsWith("//") ? nx : "/markets"); } r.refresh(); } else setErr(x.error); };
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   return (<div className="auth" onKeyDown={(e) => e.key === "Enter" && go()}>
     <h1>{s ? "Create your account" : "Welcome back"}</h1>

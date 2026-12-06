@@ -3,10 +3,11 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getUser, hydrate, positions, sessionUser } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export default async function Portfolio() {
   await hydrate();
   const uid = sessionUser(cookies().get("sid")?.value);
-  if (!uid) redirect("/login");
+  if (!uid) redirect("/login?next=/portfolio");
   const u = getUser(uid)!, pos = positions(uid), open = pos.filter((x) => x.open).reduce((s, x) => s + x.value, 0), value = u.bal + open, pl = value - (u.funded ?? 100);
   const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
   const St = ({ k, v, c }: any) => <div className="card" style={{ margin: 0 }}><div className="mut">{k}</div><div style={{ fontSize: 24, fontWeight: 800, color: c }}>{v}</div></div>;

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { getUser, hydrate, listMarkets, price, sessionUser, stats, userStats, vol } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 const TAGS = ["all", "crypto", "sports", "politics", "tech", "other"], SORTS = [["trending", "Trending"], ["new", "New"], ["closing", "Closing soon"]];
 export default async function Markets({ searchParams }: { searchParams: { tag?: string; sort?: string; q?: string } }) {
   await hydrate();

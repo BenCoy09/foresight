@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { verifyEmail, hydrate, flush } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export default async function V({ searchParams }: { searchParams: { token?: string } }) {
   await hydrate();
   let err = ""; try { verifyEmail(searchParams.token || ""); } catch (e: any) { err = e.message; }

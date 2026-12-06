@@ -1,7 +1,7 @@
 import fs from "fs";
 import { parseOracle, priceAt } from "./oracle";
 import { neon } from "@neondatabase/serverless";
-import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { LIVE, chain } from "./onchain";
 
@@ -13,7 +13,7 @@ type DB = { sessions: Record<string, string>; users: Record<string, User>; marke
 
 const F = "data.json", g = globalThis as any;
 const db: DB = g.__db ?? (g.__db = fs.existsSync(F) ? JSON.parse(fs.readFileSync(F, "utf8")) : { sessions: {}, users: {}, markets: {}, n: 0 });
-const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
+const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL, { fetchOptions: { cache: "no-store" } }) : null;
 let dirty = false;
 let loadedAt = 0;
 let active = 0; // requests currently mutating data: never reload under them
@@ -38,9 +38,16 @@ function settle(m: Market) {
 export const getMarket = (id: string) => db.markets[id];
 export const listMarkets = () => Object.values(db.markets).sort((a, b) => vol(b) - vol(a) || b.hist[0].t - a.hist[0].t);
 export const getUser = (uid?: string) => (uid ? db.users[uid] : undefined);
-export const sessionUser = (tok?: string) => (tok ? db.sessions[tok] : undefined);
+// Stateless signed sessions: any server can verify the cookie without reading the database.
+const mac = (uid: string) => createHmac("sha256", process.env.SESSION_SECRET || process.env.DATABASE_URL || "dev-secret").update(uid).digest("hex").slice(0, 40);
+const sign = (uid: string) => uid + "." + mac(uid);
+export const sessionUser = (tok?: string) => {
+  const [uid, sig] = (tok || "").split(".");
+  if (!uid || !sig || sig.length !== 40 || !timingSafeEqual(Buffer.from(mac(uid)), Buffer.from(sig))) return undefined;
+  return db.users[uid] ? uid : undefined;
+};
 const hash = (pw: string, salt: string) => scryptSync(pw, salt, 32).toString("hex");
-function session(uid: string) { const t = randomBytes(24).toString("hex"); db.sessions[t] = uid; save(); return t; }
+function session(uid: string) { return sign(uid); }
 export function signup(email: string, name: string, pw: string, ref?: string) {
   email = (email || "").trim().toLowerCase(); name = (name || "").trim();
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Enter a valid email");
@@ -180,7 +187,7 @@ const entities = () => {
 export async function hydrate() {
   if (!sql) { Object.values(db.markets).forEach(settle); await oracleSweep(); return; }
   let legacy: any = null;
-  if (!dirty && active === 0 && Date.now() - loadedAt > 300) {
+  if (active === 0) { // always read fresh data at the start of a request
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
     const rows: any[] = await sql`SELECT k, v FROM kv`;
     for (const k of Object.keys(db)) delete (db as any)[k];

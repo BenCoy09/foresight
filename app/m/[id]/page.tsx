@@ -6,6 +6,7 @@ import Trade from "@/components/Trade";
 import Link from "next/link";
 import { getMarket, getUser, price, sessionUser, vol } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export async function generateMetadata({ params }: { params: { id: string } }) { await hydrate();
   const m = getMarket(params.id); return { title: m ? m.q : "Market", description: m ? `YES ${(price(m) * 100).toFixed(0)}% · live prediction market` : "" };
 }

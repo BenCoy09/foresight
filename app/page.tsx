@@ -4,6 +4,7 @@ import { hydrate, sessionUser } from "@/lib/engine";
 import Link from "next/link";
 import { listMarkets, price, vol, stats } from "@/lib/engine";
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export default async function Landing() { await hydrate();
   if (sessionUser(cookies().get("sid")?.value)) redirect("/markets"); // signed-in users go straight to the app
   const ms = listMarkets(), top = ms.slice(0, 4), s = stats();

@@ -6,6 +6,7 @@ import { draft } from "@/lib/draft";
 import { mailReset, mailVerify } from "@/lib/mail";
 const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.code).catch((e) => console.log("mail error:", e.message)); };
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export const maxDuration = 60;
 const safe = (uid?: string) => { const u = E.getUser(uid); return u ? { id: uid, name: u.name, bal: u.bal, pub: u.pub, bio: u.bio, verified: !!u.verified, wd: u.wd || [] } : null; };
 export async function POST(req: Request, { params }: { params: { a: string } }) {
@@ -38,7 +39,7 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
     }
     await E.flush();
     const r = NextResponse.json({ ok: true, user: safe(uid), ...out });
-    if (newTok) r.cookies.set("sid", newTok, { httpOnly: true, sameSite: "lax", maxAge: 2592000, path: "/" });
+    if (newTok) r.cookies.set("sid", newTok, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", maxAge: 2592000, path: "/" });
     if (clear) r.cookies.delete("sid");
     return r;
   } catch (e: any) { await E.flush().catch(() => {}); return NextResponse.json({ ok: false, error: e.message }, { status: 400 }); } finally { E.end(); }
@@ -46,5 +47,6 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
 
 export async function GET() {
   await E.hydrate();
-  return NextResponse.json({ ...E.stats(), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo", rows: await E.dbCounts().catch((e: any) => String(e.message)) });
+  const tok = cookies().get("sid")?.value, uid = E.sessionUser(tok);
+  return NextResponse.json({ ...E.stats(), cookiePresent: !!tok, signedIn: !!uid, userFound: !!E.getUser(uid), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo", rows: await E.dbCounts().catch((e: any) => String(e.message)) });
 }

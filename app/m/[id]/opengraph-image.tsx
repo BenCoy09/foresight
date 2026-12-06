@@ -1,6 +1,8 @@
 import { hydrate } from "@/lib/engine";
 import { ImageResponse } from "next/og";
 import { getMarket, price } from "@/lib/engine";
+export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export const size = { width: 1200, height: 630 }; export const contentType = "image/png";
 export default async function Image({ params }: { params: { id: string } }) { await hydrate();
   const m = getMarket(params.id), p = m ? Math.round(price(m) * 100) : 50;
