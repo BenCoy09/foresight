@@ -6,6 +6,9 @@ import { draft } from "@/lib/draft";
 import { mailReset, mailVerify } from "@/lib/mail";
 const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.code).catch((e) => console.log("mail error:", e.message)); };
 export const dynamic = "force-dynamic";
+// Basic abuse protection (per server instance; enough to stop casual spam).
+const hits: Map<string, number[]> = ((globalThis as any).__hits ??= new Map());
+const limited = (key: string, max: number, ms: number) => { const now = Date.now(), a = (hits.get(key) || []).filter((t) => now - t < ms); a.push(now); hits.set(key, a); return a.length > max; };
 export const fetchCache = "force-no-store";
 export const maxDuration = 60;
 const safe = (uid?: string) => { const u = E.getUser(uid); return u ? { id: uid, name: u.name, bal: u.bal, pub: u.pub, bio: u.bio, verified: !!u.verified, wd: u.wd || [] } : null; };
@@ -15,6 +18,10 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
   const b = await req.json().catch(() => ({})), need = () => { if (!uid) throw new Error("Sign in to continue"); return uid; };
   try {
     E.begin();
+    const ip = (req.headers.get("x-forwarded-for") || "x").split(",")[0].trim(), who = uid || ip;
+    const rules: Record<string, [string, number, number]> = { signup: [ip, 5, 36e5], login: [ip, 20, 6e5], forgot: [ip, 5, 36e5], draft: [ip, 20, 6e4], resend: [who, 3, 6e5], verifycode: [who, 10, 6e5], trade: [who, 30, 6e4], sell: [who, 30, 6e4], create: [who, 10, 36e5] };
+    const rule = rules[params.a];
+    if (rule && limited(params.a + ":" + rule[0], rule[1], rule[2])) throw new Error("Too many requests. Please wait a moment and try again.");
     let out: any = {};
     switch (params.a) {
       case "me": break;
@@ -33,6 +40,8 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
       case "reset": E.resetPassword(b.token, b.pw); break;
       case "withdraw": E.withdraw(need(), b.to, +b.amt); break;
       case "verifycode": E.verifyCode(need(), String(b.code || "")); break;
+      case "results": out = { items: E.results(need()) }; break;
+      case "ack": E.ack(need()); break;
       case "sell": out = await E.sell(need(), b.id, b.side, +b.frac); break;
       case "sweep": await E.chainSweep(); break;
       default: throw new Error("Bad action");

@@ -1,14 +1,14 @@
 import fs from "fs";
 import { parseOracle, priceAt } from "./oracle";
 import { neon } from "@neondatabase/serverless";
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
 export type Bet = { id?: string; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number };
-type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below" }; oraclePrice?: number; resolvedAt?: number };
+type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; seen?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
 const F = "data.json", g = globalThis as any;
@@ -29,7 +29,7 @@ export const vol = (m: Market) => m.bets.reduce((s, b) => s + Math.abs(b.amt), 0
 
 function settle(m: Market) {
   if (m.status === "proposed" && m.until && Date.now() > m.until) {
-    m.status = "final"; m.res = m.prop; if (LIVE && m.chainId) m.chainPending = true;
+    m.status = "final"; m.res = m.prop; m.resolvedAt = Date.now(); if (LIVE && m.chainId) m.chainPending = true;
     for (const b of m.bets) if (b.side === m.res) db.users[b.u].bal += b.shares;
     save();
   }
@@ -41,6 +41,11 @@ export const getUser = (uid?: string) => (uid ? db.users[uid] : undefined);
 // Stateless signed sessions: any server can verify the cookie without reading the database.
 const mac = (uid: string) => createHmac("sha256", process.env.SESSION_SECRET || process.env.DATABASE_URL || "dev-secret").update(uid).digest("hex").slice(0, 40);
 const sign = (uid: string) => uid + "." + mac(uid);
+// Wallet keys are encrypted at rest (AES-256-GCM). The key comes from KEY_SECRET, or DATABASE_URL if unset.
+const ek = () => createHash("sha256").update(process.env.KEY_SECRET || process.env.DATABASE_URL || "dev-secret").digest();
+const enc = (t: string) => { const iv = randomBytes(12), c = createCipheriv("aes-256-gcm", ek(), iv), body = Buffer.concat([c.update(t, "utf8"), c.final()]); return "enc:" + Buffer.concat([iv, c.getAuthTag(), body]).toString("base64"); };
+const dec = (t: string) => { if (!t.startsWith("enc:")) return t; const b = Buffer.from(t.slice(4), "base64"), d = createDecipheriv("aes-256-gcm", ek(), b.subarray(0, 12)); d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString("utf8"); };
+function migrateKeys() { for (const u of Object.values(db.users)) if (u.secret && !u.secret.startsWith("enc:")) { u.secret = enc(u.secret); save(); } }
 export const sessionUser = (tok?: string) => {
   const [uid, sig] = (tok || "").split(".");
   if (!uid || !sig || sig.length !== 40 || !timingSafeEqual(Buffer.from(mac(uid)), Buffer.from(sig))) return undefined;
@@ -55,7 +60,7 @@ export function signup(email: string, name: string, pw: string, ref?: string) {
   if ((pw || "").length < 8) throw new Error("Password needs 8+ characters");
   if (Object.values(db.users).some((u) => u.email === email)) throw new Error("Email already registered");
   const uid = randomBytes(4).toString("hex"), kp = Keypair.generate(), salt = randomBytes(16).toString("hex");
-  db.users[uid] = { name, email, salt, hash: hash(pw, salt), bal: 100, pub: kp.publicKey.toBase58(), secret: Buffer.from(kp.secretKey).toString("base64"), bio: "", joined: Date.now(), faucet: Date.now(), funded: 100 };
+  db.users[uid] = { name, email, salt, hash: hash(pw, salt), bal: 100, pub: kp.publicKey.toBase58(), secret: enc(Buffer.from(kp.secretKey).toString("base64")), bio: "", joined: Date.now(), faucet: Date.now(), funded: 100 };
   const rf = ref ? db.users[ref] : undefined; // invite bonus: $50 each
   if (rf && ref !== uid) { rf.bal += 50; rf.funded = (rf.funded ?? 100) + 50; rf.refs = (rf.refs || 0) + 1; db.users[uid].bal += 50; db.users[uid].funded = 150; }
   return { uid, token: session(uid) };
@@ -97,6 +102,7 @@ export const stats = () => ({ users: Object.keys(db.users).length, markets: Obje
 
 export async function createMarket(uid: string, b: { q: string; src: string; tag: string; days: number; auto?: boolean }) {
   if (!b.q || b.q.length < 8) throw new Error("Question too short");
+  if (/https?:\/\/|\b(fuck|shit|porn|xxx|casino|viagra)\b/i.test(b.q)) throw new Error("Please keep questions clean and link-free");
   if (Object.values(db.markets).filter((x) => x.creator === uid && x.hist[0].t > Date.now() - 864e5).length >= 10) throw new Error("Daily limit reached: 10 new markets per day");
   const id = Date.now().toString(36) + randomBytes(2).toString("hex");
   const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
@@ -113,7 +119,7 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   if (Date.now() >= m.closes) throw new Error("This market has closed for trading");
   if (!(amt > 0) || amt > u.bal) throw new Error("Not enough balance");
   let shares: number, sig = "", wallet = "", pYes = -1;
-  if (LIVE && m.chainId) { const r = await chain.buy(u.secret, m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  if (LIVE && m.chainId) { const r = await chain.buy(dec(u.secret), m.chainId, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
@@ -185,7 +191,7 @@ const entities = () => {
 // Every user, market and session is its own row, and a save only writes rows that changed,
 // so concurrent serverless instances can no longer overwrite each other's data.
 export async function hydrate() {
-  if (!sql) { Object.values(db.markets).forEach(settle); await oracleSweep(); return; }
+  if (!sql) { migrateKeys(); Object.values(db.markets).forEach(settle); await oracleSweep(); return; }
   let legacy: any = null;
   if (active === 0) { // always read fresh data at the start of a request
     await sql`CREATE TABLE IF NOT EXISTS kv (k text PRIMARY KEY, v jsonb NOT NULL)`;
@@ -225,6 +231,7 @@ export async function hydrate() {
     }
     loadedAt = Date.now();
   }
+  migrateKeys();
   seedIfEmpty();
   Object.values(db.markets).forEach(settle);
   await oracleSweep();
@@ -246,7 +253,7 @@ export async function chainSweep() {
     if (m.chainPending && m.chainId && m.res) {
       try {
         await chain.resolve(m.chainId, m.res); const cur = db.markets[m.id]; if (cur) cur.chainPending = false; save();
-        for (const uid of new Set(m.bets.filter((b) => b.side === m.res).map((b) => b.u))) { try { await chain.claim(db.users[uid].secret, m.chainId); } catch (e: any) { console.log("claim failed:", e.message); } }
+        for (const uid of new Set(m.bets.filter((b) => b.side === m.res).map((b) => b.u))) { try { await chain.claim(dec(db.users[uid].secret), m.chainId); } catch (e: any) { console.log("claim failed:", e.message); } }
       } catch (e: any) { console.log("on-chain resolve pending:", e.message); }
     }
   }
@@ -302,7 +309,7 @@ export async function sell(uid: string, id: string, side: Side, frac: number) {
   const shares = held * Math.min(1, Math.max(0, frac));
   if (!(shares > 0.0001)) throw new Error("You don't hold any " + side.toUpperCase() + " shares here");
   let proceeds: number, sig = "", wallet = "", pYes = -1;
-  if (LIVE && m.chainId) { const r = await chain.sell(u.secret, m.chainId, side, shares); proceeds = r.proceeds; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  if (LIVE && m.chainId) { const r = await chain.sell(dec(u.secret), m.chainId, side, shares); proceeds = r.proceeds; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
   else {
     const k = m.y * m.n, A = (side === "yes" ? m.y : m.n) + shares, B = side === "yes" ? m.n : m.y;
     proceeds = ((A + B) - Math.sqrt(Math.max(0, (A + B) ** 2 - 4 * (A * B - k)))) / 2;
@@ -316,3 +323,33 @@ export async function sell(uid: string, id: string, side: Side, frac: number) {
   m2.hist.push({ t: Date.now(), p: price(m2) });
   save(); return { proceeds, sig, wallet };
 }
+
+export function trend(days = 7) {
+  const day = 864e5, start = new Date().setHours(0, 0, 0, 0) - (days - 1) * day;
+  const rows = Array.from({ length: days }, (_, i) => ({ d: new Date(start + i * day).toLocaleDateString("en-US", { month: "short", day: "numeric" }), users: 0, trades: 0, volume: 0 }));
+  const at = (t: number) => Math.floor((t - start) / day);
+  for (const u of Object.values(db.users)) { const r = rows[at(u.joined)]; if (r) r.users++; }
+  for (const m of Object.values(db.markets)) for (const b of m.bets) { const r = rows[at(b.t)]; if (r) { r.trades++; r.volume += Math.abs(b.amt); } }
+  return rows;
+}
+export function onchain() {
+  const items: any[] = [], markets: any[] = [], wallets = new Set<string>(); let volume = 0;
+  for (const m of Object.values(db.markets)) {
+    if (m.chainId) markets.push({ id: m.id, q: m.q, pda: m.chainId.split("|")[1] });
+    for (const b of m.bets) if (b.sig || (m.chainId && b.wallet)) { items.push({ ...b, q: m.q, mid: m.id }); if (b.wallet) wallets.add(b.wallet); volume += Math.abs(b.amt); }
+  }
+  items.sort((a, b) => b.t - a.t);
+  return { items: items.slice(0, 50), trades: items.length, wallets: wallets.size, volume, markets };
+}
+// Resolved markets the user traded since they last dismissed the banner.
+export function results(uid: string) {
+  const since = db.users[uid].seen ?? db.users[uid].joined, out: any[] = [];
+  for (const m of Object.values(db.markets)) {
+    if (m.status !== "final" || !m.resolvedAt || m.resolvedAt <= since) continue;
+    const mine = m.bets.filter((b) => b.u === uid); if (!mine.length) continue;
+    const cost = mine.reduce((s, b) => s + b.amt, 0), payout = mine.filter((b) => b.side === m.res).reduce((s, b) => s + b.shares, 0);
+    out.push({ id: m.id, q: m.q, res: m.res, net: payout - cost });
+  }
+  return out;
+}
+export function ack(uid: string) { db.users[uid].seen = Date.now(); save(); }

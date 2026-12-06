@@ -24,8 +24,8 @@ export default function Trade({ m, isCreator, canDispute }: { m: any; isCreator:
   return (<div className="card">
     <div className="row">{[5, 10, 25].map((a) => <button key={a} className={a === amt ? "" : "ghost"} onClick={() => setAmt(a)}>${a}</button>)}</div>
     <div className="grid" style={{ marginTop: 10 }}>
-      <button className="yes" onClick={() => call("trade", { side: "yes", amt })}>Buy YES<br /><small>→ ${q("yes").toFixed(1)} if right</small></button>
-      <button className="no" onClick={() => call("trade", { side: "no", amt })}>Buy NO<br /><small>→ ${q("no").toFixed(1)} if right</small></button></div>
+      <button className="yes" onClick={() => call("trade", { side: "yes", amt })}>Buy YES<br /><small>avg {(100 * amt / q("yes")).toFixed(0)}¢ · win +${(q("yes") - amt).toFixed(1)}</small></button>
+      <button className="no" onClick={() => call("trade", { side: "no", amt })}>Buy NO<br /><small>avg {(100 * amt / q("no")).toFixed(0)}¢ · win +${(q("no") - amt).toFixed(1)}</small></button></div>
     {(["yes", "no"] as const).filter((s) => (m.mine?.[s] || 0) > 0.01).map((s) => (
       <div key={s} className="row" style={{ marginTop: 10 }}><span className="mut">You hold {m.mine[s].toFixed(1)} {s.toUpperCase()}</span>
         <button className="ghost sp" onClick={() => call("sell", { side: s, frac: 0.5 })}>Sell half</button><button className="ghost" onClick={() => call("sell", { side: s, frac: 1 })}>Sell all</button></div>))}

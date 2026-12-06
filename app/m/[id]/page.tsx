@@ -2,6 +2,7 @@ import { hydrate } from "@/lib/engine";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import Chart from "@/components/Chart";
+import Countdown from "@/components/Countdown";
 import Trade from "@/components/Trade";
 import Link from "next/link";
 import { getMarket, getUser, price, sessionUser, vol } from "@/lib/engine";
@@ -15,7 +16,7 @@ export default async function Page({ params }: { params: { id: string } }) { awa
   const uid = sessionUser(cookies().get("sid")?.value) || "", p = price(m);
   const held = (s: string) => m.bets.filter((b) => b.u === uid && b.side === s).reduce((t, b) => t + b.shares, 0);
   return (<>
-    <div className="row"><span className="tag">{m.tag}</span>{m.oracle && <span className="tag">🔮 Pyth auto-resolve</span>}{getUser(m.creator) && <Link href={`/u/${m.creator}`} className="mut">by {getUser(m.creator)!.name}</Link>}{m.chainId && <span className="tag">⛓ on-chain · devnet</span>}<span className="mut">Closes {new Date(m.closes).toLocaleDateString()}</span>{m.disputes > 0 && <span className="tag">{m.disputes} dispute(s)</span>}</div>
+    <div className="row"><span className="tag">{m.tag}</span>{m.oracle && <span className="tag">🔮 Pyth auto-resolve</span>}{m.status === "open" && <Countdown to={m.closes} />}{getUser(m.creator) && <Link href={`/u/${m.creator}`} className="mut">by {getUser(m.creator)!.name}</Link>}{m.chainId && <span className="tag">⛓ on-chain · devnet</span>}<span className="mut">Closes {new Date(m.closes).toLocaleDateString()}</span>{m.disputes > 0 && <span className="tag">{m.disputes} dispute(s)</span>}</div>
     <h1>{m.q}</h1>
     <div className="big" style={{ color: "var(--yes)" }}>{(p * 100).toFixed(0)}% YES</div>
     <div className="card"><Chart hist={m.hist} /><div className="mut">${vol(m).toFixed(0)} volume · {m.bets.length} trades</div></div>
