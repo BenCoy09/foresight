@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 import * as E from "@/lib/engine";
 import { draft } from "@/lib/draft";
+import { chain, LIVE } from "@/lib/onchain";
 import { mailReset, mailVerify } from "@/lib/mail";
 const verifyMail = async (uid: string) => { const v = E.startVerify(uid); if (v) await mailVerify(v.email, v.code).catch((e) => console.log("mail error:", e.message)); };
 export const dynamic = "force-dynamic";
@@ -57,5 +58,5 @@ export async function POST(req: Request, { params }: { params: { a: string } }) 
 export async function GET() {
   await E.hydrate();
   const tok = cookies().get("sid")?.value, uid = E.sessionUser(tok);
-  return NextResponse.json({ ...E.stats(), cookiePresent: !!tok, signedIn: !!uid, userFound: !!E.getUser(uid), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo", priceSource: process.env.PYTH_API_KEY ? "Pyth" : "Coinbase/Kraken", rollingError: E.dbg.rollingError, rows: await E.dbCounts().catch((e: any) => String(e.message)) });
+  return NextResponse.json({ ...E.stats(), cookiePresent: !!tok, signedIn: !!uid, userFound: !!E.getUser(uid), hasDatabase: !!process.env.DATABASE_URL, mode: process.env.MODE || "demo", priceSource: process.env.PYTH_API_KEY ? "Pyth" : "Coinbase/Kraken", rollingError: E.dbg.rollingError, builder: LIVE ? await chain.builderInfo() : null, rows: await E.dbCounts().catch((e: any) => String(e.message)) });
 }

@@ -3,7 +3,7 @@
 // Shares and fees come from the official exact quote (quoteSwap), so no extra token-account reads are needed.
 // chainId is stored as "marketId|marketPda".
 import { AnchorProvider, Wallet } from "@anchor-lang/core";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PmAmmClient } from "@pm-amm/sdk";
 import { marketState, minOutput, quoteSwap } from "./pm-amm-helpers";
@@ -22,19 +22,35 @@ const pdaOf = (chainId: string) => new PublicKey(chainId.split("|")[1]);
 const sigOf = (res: any): string => (typeof res === "string" ? res : res?.signature || res?.sig || "");
 const clamp = (p: number) => Math.min(0.99, Math.max(0.01, p));
 
-// Tops up mUSDC (and devnet SOL, which the faucet drips to low wallets) through the official faucet.
+// Makes sure a wallet can pay network fees. The builder wallet sponsors every user, so users never need to find SOL themselves.
+async function topUpSol(kp: Keypair) {
+  const c = conn(), bal = await c.getBalance(kp.publicKey), b = builder();
+  if (b.publicKey.equals(kp.publicKey)) {
+    if (bal < 50_000_000) throw new Error("The builder wallet is low on SOL. Add devnet SOL at faucet.solana.com: " + kp.publicKey.toBase58());
+    return;
+  }
+  if (bal >= 15_000_000) return;
+  if ((await c.getBalance(b.publicKey)) < 60_000_000) throw new Error("The builder wallet is low on SOL. Add devnet SOL at faucet.solana.com: " + b.publicKey.toBase58());
+  await sendAndConfirmTransaction(c, new Transaction().add(SystemProgram.transfer({ fromPubkey: b.publicKey, toPubkey: kp.publicKey, lamports: 30_000_000 })), [b], { commitment: "confirmed" });
+}
+
+// Tops up mUSDC through the official faucet, then makes sure the wallet has SOL for fees.
 async function fund(kp: Keypair, needUsdc: number) {
   const ata = getAssociatedTokenAddressSync(USDC_MINT, kp.publicKey);
   let usdc = 0; try { usdc = Number((await conn().getTokenAccountBalance(ata)).value.uiAmount); } catch { /* no token account yet */ }
-  const sol = await conn().getBalance(kp.publicKey);
-  if (usdc >= needUsdc && sol >= 10_000_000) return;
-  const r = await fetch(FAUCET, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: kp.publicKey.toBase58() }) });
-  const b: any = await r.json().catch(() => ({}));
-  if (!r.ok && r.status !== 429) throw new Error("Faucet: " + (b.error || r.status));
-  if (b.signature) await conn().confirmTransaction(b.signature, "confirmed");
+  if (usdc < needUsdc) {
+    const r = await fetch(FAUCET, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: kp.publicKey.toBase58() }) });
+    const b: any = await r.json().catch(() => ({}));
+    if (!r.ok && r.status !== 429) throw new Error("Faucet: " + (b.error || r.status));
+    if (b.signature) await conn().confirmTransaction(b.signature, "confirmed");
+  }
+  await topUpSol(kp);
 }
 
 export const chain = {
+  async builderInfo() {
+    try { const b = builder(); return { address: b.publicKey.toBase58(), sol: (await conn().getBalance(b.publicKey)) / 1e9 }; } catch (e: any) { return { error: e.message }; }
+  },
   // Creates a market seeded with 50 mUSDC. The program requires a duration of at least 300 s.
   async createMarket(question: string, closesMs: number, p = 0.5): Promise<string> {
     const kp = builder(); await fund(kp, 50);
