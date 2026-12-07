@@ -341,14 +341,14 @@ export function trend(days = 7) {
   const rows = Array.from({ length: days }, (_, i) => ({ d: new Date(start + i * day).toLocaleDateString("en-US", { month: "short", day: "numeric" }), users: 0, trades: 0, volume: 0 }));
   const at = (t: number) => Math.floor((t - start) / day);
   for (const u of Object.values(db.users)) { const r = rows[at(u.joined)]; if (r) r.users++; }
-  for (const m of Object.values(db.markets)) for (const b of m.bets) { const r = rows[at(b.t)]; if (r) { r.trades++; r.volume += Math.abs(b.amt); fees += b.fee || 0; } }
+  for (const m of Object.values(db.markets)) for (const b of m.bets) { const r = rows[at(b.t)]; if (r) { r.trades++; r.volume += Math.abs(b.amt); } }
   return rows;
 }
 export function onchain() {
   const items: any[] = [], markets: any[] = [], wallets = new Set<string>(); let volume = 0, fees = 0;
   for (const m of Object.values(db.markets)) {
     if (m.chainId) markets.push({ id: m.id, q: m.q, pda: m.chainId.split("|")[1] });
-    for (const b of m.bets) if (b.sig || (m.chainId && b.wallet)) { items.push({ ...b, q: m.q, mid: m.id }); if (b.wallet) wallets.add(b.wallet); volume += Math.abs(b.amt); }
+    for (const b of m.bets) if (b.sig || (m.chainId && b.wallet)) { items.push({ ...b, q: m.q, mid: m.id }); if (b.wallet) wallets.add(b.wallet); volume += Math.abs(b.amt); fees += b.fee || 0; }
   }
   items.sort((a, b) => b.t - a.t);
   return { items: items.slice(0, 50), trades: items.length, wallets: wallets.size, volume, fees, markets };
