@@ -1,13 +1,13 @@
 import fs from "fs";
-import { feedFor, latestPrice, parseOracle, priceAt, used } from "./oracle";
+import { fairProb, feedFor, latestPrice, parseOracle, priceAt, used } from "./oracle";
 import { neon } from "@neondatabase/serverless";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { LIVE, chain } from "./onchain";
 
 export type Side = "yes" | "no";
-export type Bet = { id?: string; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
-export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below"; source?: string }; oraclePrice?: number; resolvedAt?: number; rolling?: string };
+export type Bet = { id?: string; fee?: number; u: string; who: string; side: Side; amt: number; shares: number; t: number; sig?: string; wallet?: string };
+export type Market = { id: string; q: string; src: string; tag: string; closes: number; creator: string; y: number; n: number; bets: Bet[]; hist: { t: number; p: number }[]; status: "open" | "proposed" | "final"; prop?: Side; until?: number; disputes: number; res?: Side; chainId?: string; chainPending?: boolean; oracle?: { pair: string; feed: string; threshold: number; dir: "above" | "below"; source?: string }; oraclePrice?: number; resolvedAt?: number; rolling?: string; resolveSig?: string };
 type User = { name: string; email: string; salt: string; hash: string; bal: number; pub: string; secret: string; bio: string; joined: number; faucet: number; funded?: number; refs?: number; seen?: number; verified?: boolean; vtoken?: string; vcode?: string; vexp?: number; rtoken?: string; rexp?: number; wd?: { t: number; to: string; amt: number; status: string }[] };
 type DB = { sessions: Record<string, string>; users: Record<string, User>; markets: Record<string, Market>; n: number };
 
@@ -109,7 +109,8 @@ export async function createMarket(uid: string, b: { q: string; src: string; tag
   const m: Market = { id, q: b.q.slice(0, 200), src: (b.src || "Creator").slice(0, 120), tag: b.tag || "other", closes: Date.now() + Math.max(0.0035, +b.days || 7) * 864e5, creator: uid, y: 100, n: 100, bets: [], hist: [{ t: Date.now(), p: 0.5 }], status: "open", disputes: 0 };
   const o = b.auto ? parseOracle(b.q) : null;
   if (o) { m.oracle = { ...o, source: SRC() }; m.src = `${SRC()} ${o.pair} price at close (${o.dir === "above" ? "at or above" : "below"} $${o.threshold.toLocaleString("en-US")} = YES)`; }
-  if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes);
+  if (o) { try { const p = await fairProb(o.pair, o.feed, o.threshold, o.dir, m.closes); m.y = 200 * (1 - p); m.n = 200 * p; m.hist = [{ t: Date.now(), p }]; } catch (e: any) { console.log("fair odds unavailable:", e.message); } } // start at realistic odds, not 50/50
+  if (LIVE) m.chainId = await chain.createMarket(m.q, m.closes, price(m));
   db.markets[id] = m; save(); return m;
 }
 
@@ -126,8 +127,8 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
     mm.chainId = mm.chainId || cid; // if another trader got there first, use theirs
     save();
   }
-  let shares: number, sig = "", wallet = "", pYes = -1;
-  if (LIVE && db.markets[id]?.chainId) { const r = await chain.buy(dec(u.secret), db.markets[id].chainId!, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  let shares: number, sig = "", wallet = "", pYes = -1, fee = 0;
+  if (LIVE && db.markets[id]?.chainId) { const r = await chain.buy(dec(u.secret), db.markets[id].chainId!, side, amt); shares = r.shares; sig = r.sig; wallet = r.wallet; pYes = r.pYes; fee = r.fee; }
   else {
     const k = m.y * m.n;
     if (side === "yes") { shares = m.y + amt - k / (m.n + amt); m.y = k / (m.n + amt); m.n += amt; }
@@ -137,7 +138,7 @@ export async function trade(uid: string, id: string, side: Side, amt: number) {
   const u2 = db.users[uid], m2 = db.markets[id];
   if (!u2 || !m2) throw new Error("Please try again");
   if (pYes >= 0) { m2.y = 200 * (1 - pYes); m2.n = 200 * pYes; }
-  u2.bal -= amt; m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt, shares, t: Date.now(), sig, wallet }); m2.hist.push({ t: Date.now(), p: price(m2) });
+  u2.bal -= amt; m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt, shares, t: Date.now(), sig, wallet, fee }); m2.hist.push({ t: Date.now(), p: price(m2) });
   save(); return { shares, sig, wallet };
 }
 
@@ -262,7 +263,7 @@ export async function chainSweep() {
   for (const m of Object.values(db.markets)) {
     if (m.chainPending && m.chainId && m.res) {
       try {
-        await chain.resolve(m.chainId, m.res); const cur = db.markets[m.id]; if (cur) cur.chainPending = false; save();
+        const rsig = await chain.resolve(m.chainId, m.res); const cur = db.markets[m.id]; if (cur) { cur.chainPending = false; cur.resolveSig = rsig; } save();
         for (const uid of new Set(m.bets.filter((b) => b.side === m.res).map((b) => b.u))) { try { await chain.claim(dec(db.users[uid].secret), m.chainId); } catch (e: any) { console.log("claim failed:", e.message); } }
       } catch (e: any) { console.log("on-chain resolve pending:", e.message); }
     }
@@ -319,8 +320,8 @@ export async function sell(uid: string, id: string, side: Side, frac: number) {
   const held = m.bets.filter((b) => b.u === uid && b.side === side).reduce((s, b) => s + b.shares, 0);
   const shares = held * Math.min(1, Math.max(0, frac));
   if (!(shares > 0.0001)) throw new Error("You don't hold any " + side.toUpperCase() + " shares here");
-  let proceeds: number, sig = "", wallet = "", pYes = -1;
-  if (LIVE && m.chainId) { const r = await chain.sell(dec(u.secret), m.chainId, side, shares); proceeds = r.proceeds; sig = r.sig; wallet = r.wallet; pYes = r.pYes; }
+  let proceeds: number, sig = "", wallet = "", pYes = -1, fee = 0;
+  if (LIVE && m.chainId) { const r = await chain.sell(dec(u.secret), m.chainId, side, shares); proceeds = r.proceeds; sig = r.sig; wallet = r.wallet; pYes = r.pYes; fee = r.fee; }
   else {
     const k = m.y * m.n, A = (side === "yes" ? m.y : m.n) + shares, B = side === "yes" ? m.n : m.y;
     proceeds = ((A + B) - Math.sqrt(Math.max(0, (A + B) ** 2 - 4 * (A * B - k)))) / 2;
@@ -330,7 +331,7 @@ export async function sell(uid: string, id: string, side: Side, frac: number) {
   if (!u2 || !m2) throw new Error("Please try again");
   if (pYes >= 0) { m2.y = 200 * (1 - pYes); m2.n = 200 * pYes; }
   u2.bal += proceeds;
-  m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt: -proceeds, shares: -shares, t: Date.now(), sig, wallet });
+  m2.bets.push({ id: randomBytes(6).toString("hex"), u: uid, who: u2.name, side, amt: -proceeds, shares: -shares, t: Date.now(), sig, wallet, fee });
   m2.hist.push({ t: Date.now(), p: price(m2) });
   save(); return { proceeds, sig, wallet };
 }
@@ -340,17 +341,17 @@ export function trend(days = 7) {
   const rows = Array.from({ length: days }, (_, i) => ({ d: new Date(start + i * day).toLocaleDateString("en-US", { month: "short", day: "numeric" }), users: 0, trades: 0, volume: 0 }));
   const at = (t: number) => Math.floor((t - start) / day);
   for (const u of Object.values(db.users)) { const r = rows[at(u.joined)]; if (r) r.users++; }
-  for (const m of Object.values(db.markets)) for (const b of m.bets) { const r = rows[at(b.t)]; if (r) { r.trades++; r.volume += Math.abs(b.amt); } }
+  for (const m of Object.values(db.markets)) for (const b of m.bets) { const r = rows[at(b.t)]; if (r) { r.trades++; r.volume += Math.abs(b.amt); fees += b.fee || 0; } }
   return rows;
 }
 export function onchain() {
-  const items: any[] = [], markets: any[] = [], wallets = new Set<string>(); let volume = 0;
+  const items: any[] = [], markets: any[] = [], wallets = new Set<string>(); let volume = 0, fees = 0;
   for (const m of Object.values(db.markets)) {
     if (m.chainId) markets.push({ id: m.id, q: m.q, pda: m.chainId.split("|")[1] });
     for (const b of m.bets) if (b.sig || (m.chainId && b.wallet)) { items.push({ ...b, q: m.q, mid: m.id }); if (b.wallet) wallets.add(b.wallet); volume += Math.abs(b.amt); }
   }
   items.sort((a, b) => b.t - a.t);
-  return { items: items.slice(0, 50), trades: items.length, wallets: wallets.size, volume, markets };
+  return { items: items.slice(0, 50), trades: items.length, wallets: wallets.size, volume, fees, markets };
 }
 // Resolved markets the user traded since they last dismissed the banner.
 export function results(uid: string) {

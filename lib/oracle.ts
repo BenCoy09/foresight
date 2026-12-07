@@ -62,3 +62,13 @@ async function pythAt(feed: string, tsSec: number | "latest"): Promise<number> {
   if (!p) throw new Error("No Pyth price returned");
   return Number(p.price) * Math.pow(10, p.expo);
 }
+
+// Starting probability for a price market, from the live price and time left (lognormal model, zero drift).
+// Annualised volatility is an assumption; traders then move the price from there.
+const VOL: Record<string, number> = { "BTC/USD": 0.55, "ETH/USD": 0.75, "SOL/USD": 0.95 };
+function erf(x: number) { const s = Math.sign(x); x = Math.abs(x); const t = 1 / (1 + 0.3275911 * x); return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x)); }
+export async function fairProb(pair: string, feed: string, threshold: number, dir: "above" | "below", closesMs: number): Promise<number> {
+  const S = await latestPrice(feed, pair), T = Math.max(closesMs - Date.now(), 60000) / (365 * 24 * 3600 * 1000);
+  const d = Math.log(S / threshold) / ((VOL[pair] || 0.8) * Math.sqrt(T)), pAbove = 0.5 * (1 + erf(d / Math.SQRT2));
+  return Math.min(0.97, Math.max(0.03, dir === "above" ? pAbove : 1 - pAbove));
+}

@@ -90,6 +90,21 @@ lib/mail.ts     verification and reset emails
 lib/onchain.ts  pm-AMM integration point
 ```
 
+## Why Solana
+
+- **Sub-cent fees** make $1 to $5 bets viable, which is the whole point of markets inside group chats.
+- **Fast finality** lets us run markets that open, close and pay out within an hour.
+- **Public verifiability:** markets, trades and settlements are transactions anyone can check on Solscan (see `/proof`).
+- **Composable liquidity:** the pm-AMM is a public on-chain program, so markets start with real liquidity.
+
+## Why the pm-AMM
+
+Our core product is price markets such as "Will BTC be above $X at 14:00 UTC?". The pm-AMM (Moallemi and Robinson, Paradigm) is designed for outcomes whose underlying follows Gaussian dynamics, which is what an asset price at a future time does. It always quotes a price (no market makers needed for one-hour markets), keeps prices between 0 and 1, and adapts liquidity as the close approaches. Compared with alternatives: an order book needs makers on both sides, LMSR needs a fixed subsidy per market, constant-product was not designed for outcomes that settle at 0 or 1, and parimutuel pools lock you in until the end while an AMM lets you sell any time. We start each price market at the probability the same Gaussian model implies, so new markets are not free money.
+
+## What we built during the hackathon
+
+Everything except the open-source pieces below: the app, accounts and custodial wallets (encrypted at rest), headline-to-market drafting, hourly auto-markets, automatic price settlement, the dispute-window resolution flow, selling positions, portfolio and profit leaderboard, invites, receipts and live traction pages. Open source used: the PREDICT pm-AMM program, `@pm-amm/sdk` and its official quote helper (credited below).
+
 ## Trust model
 
 Every market states its resolution source before trading. The creator proposes an outcome, traders can dispute during the window, and payouts only happen after it closes.

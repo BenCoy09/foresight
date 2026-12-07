@@ -1,5 +1,6 @@
 // Live mode: the official PREDICT pm-AMM (devnet) via @pm-amm/sdk.
 // A server "builder" wallet creates and resolves markets. Each user's custodial wallet trades with send.swap.
+// Shares and fees come from the official exact quote (quoteSwap), so no extra token-account reads are needed.
 // chainId is stored as "marketId|marketPda".
 import { AnchorProvider, Wallet } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
@@ -18,6 +19,8 @@ const builder = () => {
   return Keypair.fromSecretKey(Buffer.from(process.env.BUILDER_KEY, "base64"));
 };
 const pdaOf = (chainId: string) => new PublicKey(chainId.split("|")[1]);
+const sigOf = (res: any): string => (typeof res === "string" ? res : res?.signature || res?.sig || "");
+const clamp = (p: number) => Math.min(0.99, Math.max(0.01, p));
 
 // Tops up mUSDC (and devnet SOL, which the faucet drips to low wallets) through the official faucet.
 async function fund(kp: Keypair, needUsdc: number) {
@@ -39,36 +42,31 @@ export const chain = {
     const { marketId, marketPda } = await client(kp).send.createMarket({ name: question.slice(0, 64), durationSecs, initialPriceBps: Math.round(Math.min(0.95, Math.max(0.05, p)) * 10000), depositUsdc: 50 });
     return `${marketId}|${marketPda}`;
   },
-  // Buys YES or NO with mUSDC using an exact quote. Returns shares and the program's current YES price.
+  // Buys YES or NO with mUSDC using the official exact quote (2% fee included).
   async buy(secret: string, chainId: string, side: "yes" | "no", amt: number) {
     const kp = Keypair.fromSecretKey(Buffer.from(secret, "base64")), c = client(kp), market = pdaOf(chainId);
     await fund(kp, amt);
     const dir = side === "yes" ? "usdcToYes" : "usdcToNo", raw = Math.round(amt * 1e6);
-    const tokenAta = getAssociatedTokenAddressSync(side === "yes" ? c.yesMint(market) : c.noMint(market), kp.publicKey);
-    const bal = async () => { try { return Number((await conn().getTokenAccountBalance(tokenAta)).value.amount); } catch { return 0; } };
-    const before = await bal();
-    const res: any = await c.send.swap(market, dir, raw, minOutput(quoteSwap(await c.fetchMarket(market), dir, raw)));
-    const sig: string = typeof res === "string" ? res : res?.signature || res?.sig || "";
-    const shares = (await bal() - before) / 1e6;
+    const q = quoteSwap(await c.fetchMarket(market), dir, raw);
+    const sig = sigOf(await c.send.swap(market, dir, raw, minOutput(q)));
+    const shares = q.out / 1e6;
     if (!(shares > 0)) throw new Error("Trade returned no shares");
-    return { shares, sig, wallet: kp.publicKey.toBase58(), pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
+    return { shares, fee: q.fee / 1e6, sig, wallet: kp.publicKey.toBase58(), pYes: clamp(marketState(await c.fetchMarket(market)).price) };
   },
-  // Sells shares back to the pool for mUSDC with an exact quote.
+  // Sells shares back to the pool for mUSDC, again with an exact quote.
   async sell(secret: string, chainId: string, side: "yes" | "no", shares: number) {
     const kp = Keypair.fromSecretKey(Buffer.from(secret, "base64")), c = client(kp), market = pdaOf(chainId);
     await fund(kp, 0);
-    const dir = side === "yes" ? "yesToUsdc" : "noToUsdc", raw = Math.floor(shares * 1e6), ua = getAssociatedTokenAddressSync(USDC_MINT, kp.publicKey);
-    const bal = async () => { try { return Number((await conn().getTokenAccountBalance(ua)).value.amount); } catch { return 0; } };
-    const before = await bal();
-    const res: any = await c.send.swap(market, dir, raw, minOutput(quoteSwap(await c.fetchMarket(market), dir, raw)));
-    const sig: string = typeof res === "string" ? res : res?.signature || res?.sig || "";
-    const proceeds = (await bal() - before) / 1e6;
+    const dir = side === "yes" ? "yesToUsdc" : "noToUsdc", raw = Math.floor(shares * 1e6);
+    const q = quoteSwap(await c.fetchMarket(market), dir, raw);
+    const sig = sigOf(await c.send.swap(market, dir, raw, minOutput(q)));
+    const proceeds = q.out / 1e6;
     if (!(proceeds > 0)) throw new Error("Sale returned nothing");
-    return { proceeds, sig, wallet: kp.publicKey.toBase58(), pYes: Math.min(0.99, Math.max(0.01, marketState(await c.fetchMarket(market)).price)) };
+    return { proceeds, fee: q.fee / 1e6, sig, wallet: kp.publicKey.toBase58(), pYes: clamp(marketState(await c.fetchMarket(market)).price) };
   },
   // Only works after the market's end time; the app retries until it succeeds.
-  async resolve(chainId: string, outcome: "yes" | "no"): Promise<void> {
-    await client(builder()).send.resolveMarket(pdaOf(chainId), outcome);
+  async resolve(chainId: string, outcome: "yes" | "no"): Promise<string> {
+    return sigOf(await client(builder()).send.resolveMarket(pdaOf(chainId), outcome));
   },
   // Winners redeem their tokens for mUSDC on-chain.
   async claim(secret: string, chainId: string): Promise<void> {
