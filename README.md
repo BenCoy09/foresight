@@ -4,7 +4,7 @@
 
 ![Solana](https://img.shields.io/badge/Solana-devnet-9945FF) ![Next.js](https://img.shields.io/badge/Next.js-14-black) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6) ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Live demo:** _add URL_ · **Demo video:** _add link_ · Built for the Solana **Perps and Prediction Markets** hackathon.
+**Live demo:**https://foresight-alpha-ivory.vercel.app/top · **Demo video:** https://youtu.be/W8Lv9bCd4S4 · Built for the Solana **Perps and Prediction Markets** hackathon.
 
 ## The problem
 
